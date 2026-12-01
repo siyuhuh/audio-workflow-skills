@@ -7,12 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag, for example v0.8.0-beta.5"
+        description: "Existing release tag to build, for example v0.8.0-beta.11"
         required: true
-        default: "v0.8.0-beta.5"
 
 permissions:
   contents: write
+
+env:
+  # A tag push builds that tag. A manual run builds the tag named in the input,
+  # not the branch it was started from.
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -38,6 +42,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -50,6 +56,16 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+
+      - name: Check the tag matches the app version
+        shell: bash
+        run: |
+          expected="${RELEASE_TAG#v}"
+          actual="$(node -p "require('./apps/desktop/package.json').version")"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::Tag $RELEASE_TAG does not match apps/desktop/package.json version $actual"
+            exit 1
+          fi
 
       - name: Set up Python (for bundled-models fetch script)
         uses: actions/setup-python@v5
@@ -140,6 +156,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -193,10 +211,9 @@ jobs:
         shell: bash
         env:
           REQUIRE_BUNDLED_RUNTIME: "1"
-          VOCALFLOW_VERSION: "0.8.0-beta.5"
         run: |
           ulimit -n 65536 || true
-          apps/mac/VocalFlowMini/scripts/build-dmg.sh release
+          VOCALFLOW_VERSION="${RELEASE_TAG#v}" apps/mac/VocalFlowMini/scripts/build-dmg.sh release
 
       - name: Verify native offline runtime and default models
         run: node apps/desktop/scripts/verify-bundled-release.mjs apps/mac/VocalFlowMini/dist
@@ -214,15 +231,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Resolve release tag
-        id: release
-        shell: bash
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Check out release notes
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          sparse-checkout: docs/releases
 
       - name: Download installer artifacts
         uses: actions/download-artifact@v4
@@ -230,63 +243,33 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      # A release that already exists keeps its notes and its assets: a
+      # notarized Studio DMG uploaded from the mini is never replaced by the
+      # unsigned CI build of the same name. Only missing assets are added.
       - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.release.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: VocalFlow ${{ steps.release.outputs.tag }}
-          draft: false
-          prerelease: true
-          files: release-assets/*
-          body: |
-            # VocalFlow 0.8 测试版
-
-            中文说明在前；English follows below.
-
-            桌面安装包已经包含 Python 运行时、处理依赖、ffmpeg、yt-dlp、默认 Whisper 小模型和 UVR 人声分离模型，下载安装后即可使用。
-
-            下载：
-            - `VocalFlow-0.8.0-beta.5-mac-arm64.dmg` — Apple Silicon 原生 Mac 客户端，约 995 MB。
-            - `VocalFlow.Studio-0.8.0-beta.5-mac-arm64.dmg` — Apple Silicon Studio，约 920 MB。
-            - `VocalFlow.Studio-0.8.0-beta.5-win-x64.exe` — 64 位 Windows Studio，约 874 MB。
-
-            暂无 Intel Mac 安装包；iPhone 版本不包含在本次 Release。
-
-            默认模型已内置（Whisper small 约 464–486 MB、UVR 约 64 MB），不会在首次处理时重复下载。Studio 可选模型首次使用时会下载：medium 约 1.53 GB、large-v3-turbo 约 1.62 GB、large-v3 约 3.09 GB。建议至少预留 5 GB；使用大模型或保留较多 MV 时建议 10 GB 以上。
-
-            本地文件处理、歌曲包播放和录音可以离线完成；链接下载、在线搜索和可选模型首次下载需要网络。
-
-            这是未签名、未公证的预发布版。macOS 首次打开请在 Finder 右键应用选择“打开”，或前往“系统设置 → 隐私与安全性 → 仍要打开”。Windows SmartScreen 出现时选择“更多信息 → 仍要运行”。
-
-            亮点：
-            - 修复 beta.4 的 Studio 安装包遗漏默认模型、在干净电脑上触发 Hugging Face 限流的问题。
-            - CI 现在会检查打包后的应用内部；缺少 Python、ffmpeg 或任一默认模型时发布会直接失败。
-            - Separate 阶段使用持续活动状态，不再长时间误显示为 0%。
-            - 原生 Mac Room、VocalFlow Studio、iPhone 客户端与私有 Mac mini Agent 使用兼容的 K 歌包流程。
-            - 原生 Mac 与 Studio 均支持演唱录音，保存 WAV 原始人声与可分享的 M4A/MP3/WAV 混音。
-            - 自适应 MV、逐字歌词、原唱/伴奏、队列、YouTube 与哔哩哔哩来源。
-
-            ---
-
-            # English
-
-            Desktop installers include the Python runtime, processing dependencies, ffmpeg, yt-dlp, the default Whisper small model, and the UVR separator model. They are ready to use after installation.
-
-            Downloads:
-            - `VocalFlow-0.8.0-beta.5-mac-arm64.dmg` — native Apple Silicon Mac client, about 995 MB.
-            - `VocalFlow.Studio-0.8.0-beta.5-mac-arm64.dmg` — Apple Silicon Studio, about 920 MB.
-            - `VocalFlow.Studio-0.8.0-beta.5-win-x64.exe` — 64-bit Windows Studio, about 874 MB.
-
-            There is no Intel Mac installer yet, and the iPhone app is not included in this Release.
-
-            Default models are bundled (Whisper small about 464–486 MB and UVR about 64 MB) and are not downloaded again on first use. Optional Studio models download on first use: medium about 1.53 GB, large-v3-turbo about 1.62 GB, and large-v3 about 3.09 GB. Keep at least 5 GB free, or 10 GB or more when using larger models or retaining many MVs.
-
-            Local-file processing, package playback, and recording can work offline. URL downloads, online search, and the first optional-model download require network access.
-
-            This is an unsigned and unnotarized prerelease. On macOS, right-click the app and choose Open, or use System Settings → Privacy & Security → Open Anyway. On Windows, choose More info → Run anyway if SmartScreen appears.
-
-            Fixes in beta.5:
-            - Fixes beta.4 Studio installers omitting default model files and hitting Hugging Face rate limits on clean computers.
-            - CI now inspects packaged apps and fails the release if Python, ffmpeg, or either default model is absent.
-            - The Separate stage now shows continuous indeterminate activity instead of a misleading 0%.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            existing="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+            for file in release-assets/*; do
+              name="$(basename "$file" | tr ' ' '.')"
+              if grep -qxF "$name" <<<"$existing"; then
+                echo "Keeping the existing asset $name"
+              else
+                gh release upload "$tag" "$file"
+              fi
+            done
+          else
+            notes="docs/releases/${tag}.md"
+            if [[ ! -f "$notes" ]]; then
+              echo "::error::Write $notes before tagging; it becomes the release notes."
+              exit 1
+            fi
+            gh release create "$tag" release-assets/* --verify-tag --prerelease \
+              --title "VocalFlow $tag" --notes-file "$notes"
+          fi

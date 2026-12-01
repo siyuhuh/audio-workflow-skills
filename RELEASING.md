@@ -17,14 +17,23 @@ Keep these values aligned before tagging:
 - `apps/ios/VocalFlowMobile/project.yml`
 - `apps/mac/VocalFlowAgent/vocalflow_agent.py`
 
-The suite marketing version for this beta is `0.8.0`; the prerelease tag and Electron semver are `0.8.0-beta.5`.
+The suite marketing version for this beta is `0.8.0`; the prerelease tag and Electron semver are `0.8.0-beta.N` (currently `0.8.0-beta.10`).
 
 ## Desktop release
 
-```bash
-git tag -a v0.8.0-beta.5 -m "VocalFlow 0.8.0 beta 5"
-git push siyuhuh v0.8.0-beta.5
-```
+1. Bump the versions above and write the release notes to `docs/releases/v<version>.md`, Chinese first with English below.
+2. Tag and push:
+
+   ```bash
+   git tag -a v0.8.0-beta.N -m "VocalFlow 0.8.0 beta N"
+   git push siyuhuh v0.8.0-beta.N
+   ```
+
+3. The workflow builds the three installers from the tag. If no release exists for the tag, it publishes a prerelease with the notes file. If one exists, including a draft, it keeps that release's notes and every asset already there, and only uploads the missing ones.
+
+The workflow stops early when the tag differs from `apps/desktop/package.json`, or when a new release has no notes file. To rebuild an existing tag, run the workflow manually with that tag; it builds the tag, not the branch it was started from.
+
+The notarized Studio DMG is built on the mini (see below), and CI's Studio DMG has the same asset name. To ship the notarized one, either create a draft release with the notarized DMG and the notes before pushing the tag, so CI only adds the Windows EXE and the native DMG, or let CI publish first and then replace its unsigned Studio DMG with `gh release upload <tag> <dmg> --clobber`.
 
 Without Apple credentials, GitHub Actions can still produce an ad-hoc/unsigned beta for direct testing. For public macOS distribution, import a Developer ID Application certificate into the runner and set the signing identity used by the build. Store a notarization profile as `APPLE_NOTARY_KEYCHAIN_PROFILE` before running `build-dmg.sh`.
 
