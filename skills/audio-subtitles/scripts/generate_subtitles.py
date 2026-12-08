@@ -184,6 +184,9 @@ def main() -> int:
     emit_progress("download", progress=0.0, message="Fetching media")
     source, source_cleanup = resolve_source(args.input, args.stem, output_dir, args)
     cleanups.append(source_cleanup)
+    # Downloaded media is named after the video title; its script is a hint
+    # for the sung language when audio-only detection is unsure.
+    title_hint = source.stem
     emit_progress("download", progress=1.0, message="Media ready", done=True)
     if args.separate:
         stem_kind = separated_stem_kind(source)
@@ -241,7 +244,7 @@ def main() -> int:
             if args.subtitle_source == "auto":
                 emit_progress("transcribe", progress=0.0, message="Checking captions against local recognition")
                 try:
-                    observed, observed_metadata = transcribe(audio_path, args, preload_thread=preload_thread)
+                    observed, observed_metadata = transcribe(audio_path, args, preload_thread=preload_thread, title=title_hint)
                 except (Exception, SystemExit) as exc:
                     # A failed optional check must not discard usable captions
                     # and stems, or silently claim that the text was verified.
@@ -259,7 +262,7 @@ def main() -> int:
                         metadata = dict(metadata, lyrics_needs_review=True, lyrics_validation=report)
         else:
             emit_progress("transcribe", progress=0.0, message="Running speech-to-text")
-            cues, metadata = transcribe(audio_path, args, preload_thread=preload_thread)
+            cues, metadata = transcribe(audio_path, args, preload_thread=preload_thread, title=title_hint)
             metadata.update(lyrics_source="local_asr", lyrics_needs_review=True)
         emit_progress("transcribe", progress=1.0, done=True)
     except SystemExit:
@@ -1622,6 +1625,7 @@ def transcribe(
     audio_path: Path,
     args: argparse.Namespace,
     preload_thread: threading.Thread | None = None,
+    title: str | None = None,
 ) -> tuple[list[Cue], dict]:
     preloaded, preload_error = _consume_preload(preload_thread)
     if preload_error is not None:
@@ -1659,6 +1663,7 @@ def transcribe(
         audio_path,
         args,
         preloaded=preloaded if preloaded and preloaded.engine == "faster_whisper" else None,
+        title=title,
     )
 
 
@@ -1712,10 +1717,93 @@ def transcribe_with_whisper_timestamped(
     return cues, metadata
 
 
+# faster-whisper's own detection listens only to the first 30 seconds. Songs
+# often open with an instrumental intro, which gave Welsh for a Chinese song.
+# Detect on sung windows across the track instead, and treat the title's
+# script as evidence that the audio has to beat clearly.
+LANGUAGE_SAMPLE_RATE = 16000
+LANGUAGE_WINDOW_SECONDS = 30
+LANGUAGE_MAX_WINDOWS = 5
+LANGUAGE_MIN_SPEECH_SECONDS = 5
+AUDIO_OVER_TITLE_PROBABILITY = 0.8
+# Languages a title's script does not contradict: a Han-only title may also
+# be Japanese (kanji) or Cantonese.
+TITLE_COMPATIBLE_LANGUAGES = {"zh": {"zh", "yue", "ja"}, "ja": {"ja"}, "ko": {"ko"}}
+
+
+def title_language_hint(title: str | None) -> str | None:
+    """Language suggested by a title's script: kana → ja, Hangul → ko, Han → zh."""
+    if not title:
+        return None
+    # Kana letters only: the katakana middle dot and long-vowel mark also
+    # appear in Chinese titles.
+    if re.search(r"[ぁ-ゖァ-ヺ]", title):
+        return "ja"
+    if re.search(r"[가-힯ᄀ-ᇿ]", title):
+        return "ko"
+    if re.search(r"[一-鿿]", title):
+        return "zh"
+    return None
+
+
+def choose_song_language(
+    window_probabilities: list[list[tuple[str, float]]],
+    title_hint: str | None,
+) -> tuple[str, float, dict]:
+    """Average per-window language probabilities and weigh them against the title."""
+    totals: dict[str, float] = {}
+    for probabilities in window_probabilities:
+        for language, probability in probabilities:
+            totals[language] = totals.get(language, 0.0) + float(probability) / len(window_probabilities)
+    ranked = sorted(totals.items(), key=lambda item: item[1], reverse=True)
+    best, best_probability = ranked[0]
+    chosen, chosen_by = best, "audio"
+    if (
+        title_hint
+        and best not in TITLE_COMPATIBLE_LANGUAGES.get(title_hint, {title_hint})
+        and best_probability < AUDIO_OVER_TITLE_PROBABILITY
+    ):
+        chosen, chosen_by = title_hint, "title"
+    detail = {
+        "method": "sung_windows",
+        "windows": len(window_probabilities),
+        "top": [[language, round(probability, 3)] for language, probability in ranked[:5]],
+        "title_hint": title_hint,
+        "chosen_by": chosen_by,
+    }
+    return chosen, totals.get(chosen, 0.0), detail
+
+
+def detect_song_language(model: object, audio: object, title: str | None) -> tuple[str, float, dict] | None:
+    """Detect the sung language from up to five windows spread over the sung parts."""
+    if not getattr(getattr(model, "model", None), "is_multilingual", True):
+        return None
+    import numpy as np
+    from faster_whisper.vad import VadOptions, collect_chunks, get_speech_timestamps
+
+    speech = audio
+    chunks = get_speech_timestamps(audio, VadOptions())
+    if chunks:
+        pieces, _ = collect_chunks(audio, chunks)
+        sung = np.concatenate(pieces) if pieces else audio
+        if len(sung) >= LANGUAGE_MIN_SPEECH_SECONDS * LANGUAGE_SAMPLE_RATE:
+            speech = sung
+    window = LANGUAGE_WINDOW_SECONDS * LANGUAGE_SAMPLE_RATE
+    count = min(LANGUAGE_MAX_WINDOWS, max(1, math.ceil(len(speech) / window)))
+    last_start = max(0, len(speech) - window)
+    starts = [round(last_start * index / (count - 1)) if count > 1 else 0 for index in range(count)]
+    window_probabilities = []
+    for start in starts:
+        _, _, probabilities = model.detect_language(audio=speech[start:start + window])
+        window_probabilities.append(probabilities)
+    return choose_song_language(window_probabilities, title_language_hint(title))
+
+
 def transcribe_with_faster_whisper(
     audio_path: Path,
     args: argparse.Namespace,
     preloaded: PreloadedWhisper | None = None,
+    title: str | None = None,
 ) -> tuple[list[Cue], dict]:
     device = "cpu" if args.device == "auto" else args.device
     compute_type = "int8" if args.compute_type == "auto" and device == "cpu" else args.compute_type
@@ -1742,9 +1830,32 @@ def transcribe_with_faster_whisper(
 
         emit_progress("transcribe", progress=0.0, message=f"Loading faster-whisper model: {args.model}")
         model = WhisperModel(resolve_faster_whisper_model(args.model), device=device, compute_type=compute_type)
+    language = args.language
+    language_probability = None
+    language_detection = None
+    audio_input: object = str(audio_path)
+    if not language:
+        emit_progress("transcribe", progress=0.05, message="Detecting the sung language")
+        try:
+            from faster_whisper.audio import decode_audio
+
+            audio_input = decode_audio(str(audio_path), sampling_rate=LANGUAGE_SAMPLE_RATE)
+            detected = detect_song_language(model, audio_input, title)
+        except Exception as exc:  # fall back to Whisper's own detection
+            detected = None
+            print(f"Sung-language detection failed; using Whisper's own detection: {exc}", file=sys.stderr)
+        if detected is not None:
+            language, language_probability, language_detection = detected
+            top = ", ".join(f"{code} {probability:.2f}" for code, probability in language_detection["top"])
+            print(
+                f"Lyrics language: {language} ({language_probability:.2f}, chosen by "
+                f"{language_detection['chosen_by']}; title hint {language_detection['title_hint'] or 'none'}; "
+                f"{language_detection['windows']} sung windows: {top})",
+                file=sys.stderr,
+            )
     segments_iter, info = model.transcribe(
-        str(audio_path),
-        language=args.language,
+        audio_input,
+        language=language,
         task=args.task,
         beam_size=5,
         vad_filter=args.vad_filter,
@@ -1773,12 +1884,18 @@ def transcribe_with_faster_whisper(
         "device": device,
         "compute_type": compute_type,
         "language": getattr(info, "language", None),
-        "language_probability": getattr(info, "language_probability", None),
+        "language_probability": (
+            round(language_probability, 3)
+            if language_probability is not None
+            else getattr(info, "language_probability", None)
+        ),
         "duration": getattr(info, "duration", None),
         "word_engine": "faster_whisper",
         "word_timing_source": "faster_whisper" if cues_have_word_timestamps(cues) else "none",
         "has_word_timestamps": cues_have_word_timestamps(cues),
     }
+    if language_detection is not None:
+        metadata["language_detection"] = language_detection
     return cues, metadata
 
 
@@ -1810,6 +1927,16 @@ def cues_from_segments(segments: Iterable[object], args: argparse.Namespace) -> 
     return [cue for cue in cues if cue.text]
 
 
+def continues_latin_word(raw_piece: str, previous_text: str) -> bool:
+    """True when a token without a leading space continues the previous Latin word."""
+    return bool(
+        raw_piece
+        and not raw_piece[0].isspace()
+        and re.match(r"[A-Za-z0-9'’]", raw_piece)
+        and re.search(r"[A-Za-z0-9]$", previous_text)
+    )
+
+
 def cues_from_words(words: Iterable[object], max_chars: int, max_words: int, line_gap: float) -> list[Cue]:
     cues: list[Cue] = []
     current_words: list[TimedWord] = []
@@ -1828,13 +1955,29 @@ def cues_from_words(words: Iterable[object], max_chars: int, max_words: int, lin
         end = None
 
     for item in words:
-        word = clean_text(getattr(item, "word", ""))
+        raw_word = str(getattr(item, "word", "") or "")
+        word = clean_text(raw_word)
         if not word:
             continue
         word_start = float(getattr(item, "start", previous_end or 0.0) or 0.0)
         word_end = float(getattr(item, "end", word_start + 0.3) or word_start + 0.3)
         probability = getattr(item, "probability", None)
         confidence = float(probability) if probability is not None else None
+        if current_words and continues_latin_word(raw_word, current_words[-1].text):
+            # In Chinese/Japanese mode faster-whisper returns one "word" per
+            # token, so "Merry" arrives as " M" + "erry". A piece without a
+            # leading space belongs to the previous word.
+            last = current_words[-1]
+            confidences = [value for value in (last.confidence, confidence) if value is not None]
+            current_words[-1] = TimedWord(
+                last.text + word,
+                last.start,
+                max(last.end, word_end),
+                min(confidences) if confidences else None,
+            )
+            end = max(end or word_end, word_end)
+            previous_end = word_end
+            continue
         gap = 0.0 if previous_end is None else word_start - previous_end
         next_len = len(" ".join([current_word.text for current_word in current_words] + [word]))
         if current_words and (gap > line_gap or len(current_words) >= max_words or next_len > max_chars):
