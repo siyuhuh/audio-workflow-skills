@@ -82,6 +82,10 @@ VocalFlow 可以把 YouTube、哔哩哔哩、本地音视频或已有的人声�
 
 录音期间会锁定进度跳转、音源切换和队列切换，避免导出的混音错位。建议佩戴耳机，防止伴奏串入麦克风或产生啸叫。
 
+## 电视端（实验）
+
+`apps/tv` 是一个 Android TV 客户端原型：电视放 MV、伴奏和逐字歌词，手机扫电视上的二维码点歌、切歌、换原唱 / 伴奏。歌曲由同一个 Wi-Fi 下那台电脑上的歌曲服务提供，新歌交给 VocalFlow Studio 处理。目前没有安装包，需要自己构建，说明见 [apps/tv/README.md](apps/tv/README.md)。
+
 ## 私有 Mac mini + iPhone 流程
 
 1. 在 Mac mini 上安装 VocalFlow，打开 **Remote**。
@@ -150,4 +154,4 @@ open VocalFlowMobile.xcodeproj
 
 代码使用 `AGPL-3.0-or-later` 许可证。VocalFlow 的名称、Logo、图标和产品标识不包含在代码许可证中。
 
-更多：[原生 Mac](apps/mac/VocalFlowMini/README.md) · [iPhone](apps/ios/VocalFlowMobile/README.md) · [Electron](apps/desktop/README.md) · [Agent](apps/mac/VocalFlowAgent/README.md)
+更多：[原生 Mac](apps/mac/VocalFlowMini/README.md) · [iPhone](apps/ios/VocalFlowMobile/README.md) · [Electron](apps/desktop/README.md) · [Agent](apps/mac/VocalFlowAgent/README.md) · [电视端](apps/tv/README.md)

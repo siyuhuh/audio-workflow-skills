@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- VocalFlow Room: ink canvas, sage instrument, terracotta action. Square corners throughout. -->
+    <color name="ink">#0C100D</color>
+    <color name="ink_elevated">#181D19</color>
+    <color name="row_focused">#3D4A3A</color>
+    <color name="rule">#33E4E7DE</color>
+    <color name="text">#E4E7DE</color>
+    <color name="text_dim">#8D968A</color>
+    <color name="sage">#A9B5A0</color>
+    <color name="accent">#E0895A</color>
+    <color name="needle">#E5484D</color>
+    <color name="hud">#E6181D19</color>
+</resources>

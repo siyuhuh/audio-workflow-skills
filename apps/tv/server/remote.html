@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0C100D">
+<title>VocalFlow TV 点歌</title>
+<style>
+  :root {
+    --ink: #0C100D; --ink-raised: #181D19; --rule: rgba(228, 231, 222, .2);
+    --text: #E4E7DE; --dim: #8D968A; --sage: #A9B5A0; --accent: #E0895A; --needle: #E5484D;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { background: var(--ink); }
+  body {
+    margin: 0 auto; max-width: 560px; min-height: 100vh; color: var(--text); background: var(--ink);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+    padding: calc(14px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom));
+  }
+  header { display: flex; align-items: flex-end; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--rule); }
+  header b { font-size: 22px; line-height: 1.1; }
+  header i { font-style: normal; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--accent); padding-bottom: 3px; }
+  header input { margin-left: auto; width: 8.5em; text-align: right; }
+  h2 { margin: 22px 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .12em; color: var(--sage); }
+  input {
+    font: inherit; color: var(--text); background: transparent; border: 0; border-bottom: 1px solid var(--rule);
+    border-radius: 0; padding: 8px 2px; min-width: 0; outline: none;
+  }
+  input:focus { border-bottom-color: var(--sage); }
+  input::placeholder { color: var(--dim); }
+  button {
+    font: inherit; font-size: 14px; color: var(--text); background: transparent; border: 1px solid var(--rule);
+    border-radius: 0; min-height: 40px; padding: 0 14px; white-space: nowrap; cursor: pointer;
+  }
+  button:active { background: var(--ink-raised); }
+  button.main { background: var(--accent); border-color: var(--accent); color: var(--ink); font-weight: 700; }
+  button.main:active { opacity: .8; }
+  button.quiet { border-color: transparent; color: var(--dim); padding: 0 8px; }
+  button:disabled { opacity: .35; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--rule); }
+  li > div { flex: 1; min-width: 0; }
+  .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub.ready { color: var(--accent); }
+  .sub.bad { color: var(--needle); white-space: normal; }
+  .index { flex: none; width: 1.6em; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .note { font-size: 13px; color: var(--dim); padding: 10px 0; }
+  #now { background: var(--ink-raised); margin-top: 14px; padding: 14px; }
+  #now .title {
+    font-size: 18px; font-weight: 700; white-space: normal;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  }
+  #now .keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  #now .keys button { flex: 1; }
+  .tabs { display: flex; margin-top: 24px; border-bottom: 1px solid var(--rule); }
+  .tabs button { flex: 1; border: 0; border-bottom: 2px solid transparent; color: var(--dim); min-height: 44px; font-size: 15px; }
+  .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+  form { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+  form input { flex: 1; }
+  .platforms { display: flex; gap: 16px; margin-top: 10px; font-size: 13px; color: var(--dim); }
+  .platforms label { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+  .platforms input { accent-color: var(--accent); }
+  #toast {
+    position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    max-width: 86vw; padding: 10px 16px; background: var(--text); color: var(--ink); font-size: 14px;
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  #toast.on { opacity: 1; }
+  #offline { display: none; margin-top: 12px; padding: 8px 12px; font-size: 13px; color: var(--ink); background: var(--sage); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <b>VocalFlow</b><i>TV</i>
+  <input id="name" maxlength="12" placeholder="你的名字" autocomplete="off" enterkeyhint="done">
+</header>
+<div id="offline">和 Mac 的连接断了，正在重连…</div>
+
+<section id="now">
+  <div class="sub" id="nowLabel"></div>
+  <div class="title" id="nowTitle"></div>
+  <div class="keys" id="nowKeys">
+    <button id="toggle"></button>
+    <button id="role"></button>
+    <button id="restart">重唱</button>
+    <button id="next" class="main">切歌</button>
+  </div>
+  <div class="keys" id="startKeys" hidden><button id="start" class="main">开始唱</button></div>
+</section>
+
+<h2 id="queueTitle">已点</h2>
+<ul id="queue"></ul>
+<div class="note" id="queueEmpty">还没有人点歌。</div>
+
+<div class="tabs">
+  <button id="tabLibrary" class="on">曲库</button>
+  <button id="tabFind">找新歌</button>
+</div>
+
+<section id="library">
+  <form onsubmit="return false"><input id="filter" type="search" placeholder="在曲库里找" autocomplete="off" enterkeyhint="search"></form>
+  <ul id="songs"></ul>
+  <div class="note" id="songsEmpty" hidden></div>
+</section>
+
+<section id="find" hidden>
+  <div class="note" id="studioNote" hidden>找新歌要先打开 Mac 上的 VocalFlow Studio。曲库里的歌随时能点。</div>
+  <form id="searchForm">
+    <input id="query" type="search" placeholder="歌名、歌手" maxlength="80" autocomplete="off" enterkeyhint="search">
+    <button class="main" id="searchButton">搜索</button>
+  </form>
+  <div class="platforms">
+    <label><input type="radio" name="platform" value="youtube" checked>YouTube</label>
+    <label><input type="radio" name="platform" value="bilibili">哔哩哔哩</label>
+  </div>
+  <div class="note" id="searchNote" hidden></div>
+  <ul id="results"></ul>
+  <h2>或者贴一个视频链接</h2>
+  <form id="linkForm">
+    <input id="link" type="url" placeholder="https://" maxlength="500" autocomplete="off" enterkeyhint="send">
+    <button id="linkButton">点歌</button>
+  </form>
+  <div class="note">新歌要在 Mac 上下载并分离人声，一首大约一两分钟，好了会自动排进来。</div>
+</section>
+
+<div id="toast"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+  let room = { version: 0, queue: [], nowPlaying: null, studio: false, tv: false };
+  let songs = [];
+  let toastTimer = 0;
+
+  function toast(text) {
+    $("toast").textContent = text;
+    $("toast").classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $("toast").classList.remove("on"), 2200);
+  }
+
+  async function call(path, body) {
+    const response = await fetch(path, body === undefined ? {} : {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "没成功，再试一次");
+    return data;
+  }
+
+  /** Runs a request for a button: the button is off while it runs, and a failure is said out loud. */
+  async function press(button, work) {
+    if (button.disabled) return;
+    button.disabled = true;
+    try { await work(); } catch (error) { toast(error.message); } finally { button.disabled = false; }
+  }
+
+  const who = () => $("name").value.trim();
+  const clock = (seconds) => seconds ? Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0") : "";
+  const act = (button, action) => press(button, () => call("/api/control", { action }));
+
+  /** Asks for a song; the answer says whether the room took it. */
+  async function request(button, body, title) {
+    let taken = false;
+    await press(button, async () => {
+      show(await call("/api/room/request", { ...body, requestedBy: who() }));
+      toast("已点：" + title);
+      taken = true;
+    });
+    return taken;
+  }
+
+  // ---- now playing and the queue
+
+  function stateOf(item) {
+    if (item.songId) return ["可以唱了", "ready"];
+    if (item.status === "running") return ["Mac 正在做这首，大约一两分钟", ""];
+    if (item.status === "queued") return [room.studio ? "排队等 Mac 处理" : "等 Mac 上的 VocalFlow Studio 打开", ""];
+    return [item.error || "没处理成功", "bad"];
+  }
+
+  function show(next) {
+    room = next;
+    const now = room.nowPlaying;
+    const ready = room.queue.some((item) => item.songId);
+    $("nowKeys").hidden = !now;
+    $("startKeys").hidden = !!now || !ready || !room.tv;
+    if (now) {
+      $("nowLabel").textContent = "正在唱" + (now.requestedBy ? "　·　" + now.requestedBy + " 点的" : "") +
+        "　·　" + (now.role === "original" ? "原唱" : "伴奏") + (now.playing ? "" : "　·　已暂停");
+      $("nowTitle").textContent = now.title;
+      $("toggle").textContent = now.playing ? "暂停" : "继续";
+      $("role").textContent = now.role === "original" ? "换伴奏" : "换原唱";
+      $("role").disabled = !now.canSwap;
+    } else {
+      $("nowLabel").textContent = room.tv ? "电视在等歌" : "电视上还没打开 VocalFlow TV";
+      $("nowTitle").textContent = room.tv ? (ready ? "已点的歌可以唱了" : "点一首就开唱") : "打开后，点的歌会自动开唱";
+    }
+
+    const list = $("queue");
+    list.replaceChildren(...room.queue.map((item, index) => {
+      const row = el("li");
+      row.append(el("span", "index", String(index + 1).padStart(2, "0")));
+      const body = el("div");
+      const [state, tone] = stateOf(item);
+      body.append(el("div", "title", item.title), el("div", "sub " + tone, (item.requestedBy ? item.requestedBy + "　·　" : "") + state));
+      row.append(body);
+      if (item.status === "failed") {
+        const retry = el("button", "", "重试");
+        retry.onclick = () => press(retry, async () => show(await call("/api/room/retry", { itemId: item.id })));
+        row.append(retry);
+      } else if (index > 0) {
+        const top = el("button", "", "置顶");
+        top.onclick = () => press(top, async () => show(await call("/api/room/top", { itemId: item.id })));
+        row.append(top);
+      }
+      const remove = el("button", "quiet", "删除");
+      remove.onclick = () => press(remove, async () => show(await call("/api/room/remove", { itemId: item.id })));
+      row.append(remove);
+      return row;
+    }));
+    $("queueTitle").textContent = room.queue.length ? "已点　" + room.queue.length : "已点";
+    $("queueEmpty").hidden = room.queue.length > 0;
+    $("studioNote").hidden = room.studio;
+    // A request the Mac has just finished is a new song in the library.
+    if (room.queue.some((item) => item.songId && !songs.some((song) => song.id === item.songId))) loadSongs();
+  }
+
+  $("toggle").onclick = () => act($("toggle"), "toggle");
+  $("role").onclick = () => act($("role"), "role");
+  $("restart").onclick = () => act($("restart"), "restart");
+  $("start").onclick = () => act($("start"), "next");
+  $("next").onclick = () => { if (confirm("切掉正在唱的这首？")) act($("next"), "next"); };
+
+  async function watch() {
+    for (;;) {
+      try {
+        show(await call("/api/room?since=" + room.version + "&wait=25"));
+        $("offline").style.display = "none";
+      } catch (error) {
+        $("offline").style.display = "block";
+        await new Promise((done) => setTimeout(done, 2000));
+      }
+    }
+  }
+
+  // ---- the library
+
+  function showSongs() {
+    const words = $("filter").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = songs.filter((song) => words.every((word) => song.title.toLowerCase().includes(word)));
+    $("songs").replaceChildren(...rows.map((song) => {
+      const row = el("li");
+      const body = el("div");
+      const tags = [song.hasBacking ? "伴奏" : "只有原唱", song.hasVideo ? "MV" : "", song.wordTimed ? "逐字歌词" : song.hasLyrics ? "歌词" : "", clock(song.duration)];
+      body.append(el("div", "title", song.title), el("div", "sub", tags.filter(Boolean).join("　·　")));
+      const add = el("button", "main", "点歌");
+      add.onclick = () => request(add, { songId: song.id }, song.title);
+      row.append(body, add);
+      return row;
+    }));
+    $("songsEmpty").hidden = rows.length > 0;
+    $("songsEmpty").textContent = songs.length ? "曲库里没有，去「找新歌」搜一下。" : "曲库还是空的，去「找新歌」点第一首。";
+  }
+
+  async function loadSongs() {
+    try { songs = (await call("/api/songs")).songs || []; showSongs(); } catch (error) { /* the watch loop reports a lost connection */ }
+  }
+
+  $("filter").oninput = showSongs;
+
+  // ---- new songs
+
+  $("searchForm").onsubmit = (event) => {
+    event.preventDefault();
+    const query = $("query").value.trim();
+    if (!query) return;
+    $("query").blur();
+    const platform = document.querySelector('input[name="platform"]:checked').value;
+    const note = $("searchNote");
+    note.hidden = false;
+    note.textContent = "正在搜…";
+    $("results").replaceChildren();
+    press($("searchButton"), async () => {
+      try {
+        const rows = (await call("/api/search?platform=" + platform + "&q=" + encodeURIComponent(query))).results || [];
+        note.hidden = rows.length > 0;
+        note.textContent = "没搜到，换个说法试试。";
+        $("results").replaceChildren(...rows.map((result) => {
+          const row = el("li");
+          const body = el("div");
+          const sub = [result.songId ? "曲库里有，马上能唱" : "", result.channel, result.durationLabel].filter(Boolean).join("　·　");
+          body.append(el("div", "title", result.title), el("div", "sub" + (result.songId ? " ready" : ""), sub));
+          const add = el("button", "main", "点歌");
+          add.onclick = () => request(add, result.songId ? { songId: result.songId } : { input: result.url, title: result.title }, result.title);
+          row.append(body, add);
+          return row;
+        }));
+      } catch (error) {
+        note.textContent = error.message;
+      }
+    });
+  };
+
+  $("linkForm").onsubmit = (event) => {
+    event.preventDefault();
+    const link = $("link").value.trim();
+    if (!link) return;
+    request($("linkButton"), { input: link }, link).then((taken) => { if (taken) $("link").value = ""; });
+  };
+
+  function tab(name) {
+    $("library").hidden = name !== "library";
+    $("find").hidden = name !== "find";
+    $("tabLibrary").classList.toggle("on", name === "library");
+    $("tabFind").classList.toggle("on", name === "find");
+  }
+  $("tabLibrary").onclick = () => tab("library");
+  $("tabFind").onclick = () => tab("find");
+
+  try { $("name").value = localStorage.getItem("vocalflow-tv-name") || ""; } catch (error) { /* private mode */ }
+  $("name").onchange = () => { try { localStorage.setItem("vocalflow-tv-name", who()); } catch (error) { /* private mode */ } };
+
+  show(room);
+  loadSongs();
+  watch();
+})();
+</script>
+</body>
+</html>

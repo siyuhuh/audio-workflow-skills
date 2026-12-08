@@ -150,4 +150,4 @@ See [RELEASING.md](RELEASING.md) for release and signing details.
 
 Code is licensed under `AGPL-3.0-or-later`. The VocalFlow names, logos, icons, and product marks are not included in the code license.
 
-More: [native Mac](apps/mac/VocalFlowMini/README.md) · [iPhone](apps/ios/VocalFlowMobile/README.md) · [Electron](apps/desktop/README.md) · [Agent](apps/mac/VocalFlowAgent/README.md)
+More: [native Mac](apps/mac/VocalFlowMini/README.md) · [iPhone](apps/ios/VocalFlowMobile/README.md) · [Electron](apps/desktop/README.md) · [Agent](apps/mac/VocalFlowAgent/README.md) · [Android TV (experimental, Chinese)](apps/tv/README.md)
