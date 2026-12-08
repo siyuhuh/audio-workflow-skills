@@ -27,6 +27,13 @@
   "styleLive": "实时",
   "stylePreview": "预览",
   "styleSample": "时间等不了人",
+  "lyricsVisibility": {
+    "label": "舞台歌词",
+    "show": "显示",
+    "hide": "隐藏",
+    "hint": "只对这首歌生效。MV 自带字幕时可以隐藏，避免两层字幕叠在一起。",
+    "hiddenStatus": "歌词已隐藏"
+  },
   "tracks": {
     "original": "原曲",
     "backing": "伴奏",

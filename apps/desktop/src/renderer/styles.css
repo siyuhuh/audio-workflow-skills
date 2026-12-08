@@ -4441,6 +4441,15 @@ select:focus-visible {
   pointer-events: none;
 }
 
+/* With Stage lyrics off, keep only a short shade behind the dock so the MV's
+   own subtitles near the bottom stay readable. */
+.roomStageCanvas[data-lyrics-hidden="true"] .roomStageScrim {
+  background:
+    linear-gradient(to bottom, rgba(4, 6, 5, 0.72), transparent 28%),
+    linear-gradient(to top, rgba(4, 6, 5, 0.5), transparent 16%),
+    linear-gradient(to right, rgba(4, 6, 5, 0.26), transparent 28%, transparent 72%, rgba(4, 6, 5, 0.18));
+}
+
 .roomStageFallback {
   position: absolute;
   inset: 0;
@@ -4855,6 +4864,11 @@ select:focus-visible {
 .roomToolTrigger--text {
   font-size: 0.76rem;
   letter-spacing: -0.02em;
+}
+
+.roomToolTrigger--text[data-lyrics-hidden="true"] {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
 }
 
 .roomToolTrigger[data-open="true"] {

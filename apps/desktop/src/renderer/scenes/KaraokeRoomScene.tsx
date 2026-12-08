@@ -196,6 +196,28 @@ function saveRecordingCalibration(
   }
 }
 
+// Songs whose Stage lyrics the singer turned off, usually because the MV
+// already shows its own subtitles. Remembered per song package.
+const HIDDEN_LYRICS_STORAGE_KEY = "vocalflow:room-hidden-lyrics";
+const HIDDEN_LYRICS_LIMIT = 500;
+
+function loadHiddenLyricIds(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(HIDDEN_LYRICS_STORAGE_KEY) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHiddenLyricIds(ids: string[]): void {
+  try {
+    window.localStorage.setItem(HIDDEN_LYRICS_STORAGE_KEY, JSON.stringify(ids.slice(-HIDDEN_LYRICS_LIMIT)));
+  } catch {
+    // The choice still applies for this session when local storage is unavailable.
+  }
+}
+
 function preferredRecordingMimeType(): string | undefined {
   if (typeof MediaRecorder === "undefined") {
     return undefined;
@@ -310,6 +332,8 @@ export function KaraokeRoomScene({
   const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
   const [lyricsOffsetSec, setLyricsOffsetSec] = useState(0);
   const [openTool, setOpenTool] = useState<RoomTool | null>(null);
+  const [hiddenLyricIds, setHiddenLyricIds] = useState<string[]>(loadHiddenLyricIds);
+  const lyricsHidden = hiddenLyricIds.includes(activeReview.id);
   const [recordingPhase, setRecordingPhase] = useState<RecordingPhase>("idle");
   const [recordingCountdown, setRecordingCountdown] = useState(3);
   const [recordingElapsed, setRecordingElapsed] = useState(0);
@@ -861,6 +885,13 @@ export function KaraokeRoomScene({
     applyLyricOffset(playbackController.currentTime - cue.start);
   }
 
+  function setLyricsVisible(visible: boolean) {
+    const others = hiddenLyricIds.filter((id) => id !== activeReview.id);
+    const next = visible ? others : [...others, activeReview.id];
+    setHiddenLyricIds(next);
+    saveHiddenLyricIds(next);
+  }
+
   function toggleMicrophone() {
     if (microphoneMonitor.isMonitoring) {
       microphoneMonitor.setIsMonitoring(false);
@@ -880,7 +911,7 @@ export function KaraokeRoomScene({
       data-theme="dark"
       className="roomStage"
     >
-      <section className="roomStageCanvas">
+      <section className="roomStageCanvas" data-lyrics-hidden={lyricsHidden}>
         {showVisualPreview ? (
           <video
             ref={playbackController.previewRef}
@@ -968,16 +999,18 @@ export function KaraokeRoomScene({
           </div>
         ) : null}
 
-        <div className="roomLyrics roomStageLyrics" data-effect={lyricEffect} data-font={lyricFont}>
-          <p className="roomLyricContext">{previousCue?.text ?? ""}</p>
-          <KaraokeLyricLine
-            key={cueKey}
-            cue={activeCue}
-            currentTime={playbackController.currentTime}
-            effect={lyricEffect}
-          />
-          <p className="roomLyricContext">{nextCue?.text ?? ""}</p>
-        </div>
+        {lyricsHidden ? null : (
+          <div className="roomLyrics roomStageLyrics" data-effect={lyricEffect} data-font={lyricFont}>
+            <p className="roomLyricContext">{previousCue?.text ?? ""}</p>
+            <KaraokeLyricLine
+              key={cueKey}
+              cue={activeCue}
+              currentTime={playbackController.currentTime}
+              effect={lyricEffect}
+            />
+            <p className="roomLyricContext">{nextCue?.text ?? ""}</p>
+          </div>
+        )}
       </section>
 
       <footer className="roomControlDock">
@@ -1142,9 +1175,10 @@ export function KaraokeRoomScene({
               type="button"
               className="roomToolTrigger roomToolTrigger--text"
               data-open={openTool === "style"}
+              data-lyrics-hidden={lyricsHidden}
               onClick={() => setOpenTool((current) => current === "style" ? null : "style")}
-              aria-label={t("room:stylePanel")}
-              title={t("room:stylePanel")}
+              aria-label={lyricsHidden ? `${t("room:stylePanel")} · ${t("room:lyricsVisibility.hiddenStatus")}` : t("room:stylePanel")}
+              title={lyricsHidden ? `${t("room:stylePanel")} · ${t("room:lyricsVisibility.hiddenStatus")}` : t("room:stylePanel")}
               aria-expanded={openTool === "style"}
               aria-controls="roomToolPanel"
             >
@@ -1553,6 +1587,28 @@ export function KaraokeRoomScene({
 
                 {openTool === "style" ? (
                   <div className="roomToolSectionStack">
+                    <section>
+                      <span className="roomPopoverLabel">{t("room:lyricsVisibility.label")}</span>
+                      <div className="roomStyleGrid">
+                        <button
+                          type="button"
+                          data-selected={!lyricsHidden}
+                          aria-pressed={!lyricsHidden}
+                          onClick={() => setLyricsVisible(true)}
+                        >
+                          {t("room:lyricsVisibility.show")}
+                        </button>
+                        <button
+                          type="button"
+                          data-selected={lyricsHidden}
+                          aria-pressed={lyricsHidden}
+                          onClick={() => setLyricsVisible(false)}
+                        >
+                          {t("room:lyricsVisibility.hide")}
+                        </button>
+                      </div>
+                      <p className="roomSettingsNotice">{t("room:lyricsVisibility.hint")}</p>
+                    </section>
                     <div className="roomStylePreview" data-effect={lyricEffect} data-font={lyricFont}>
                       <span>{t("room:stylePreview")}</span>
                       <strong className={cn("stageStylePreview", lyricFontPreviewClasses[lyricFont])}>

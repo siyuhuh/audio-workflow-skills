@@ -27,6 +27,13 @@
   "styleLive": "Live",
   "stylePreview": "Preview",
   "styleSample": "Time waits for no one",
+  "lyricsVisibility": {
+    "label": "Stage lyrics",
+    "show": "Show",
+    "hide": "Hide",
+    "hint": "Applies to this song only. Hide them when the MV has its own subtitles, so the two don't overlap.",
+    "hiddenStatus": "Lyrics hidden"
+  },
   "tracks": {
     "original": "Original",
     "backing": "Backing",
