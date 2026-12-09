@@ -176,7 +176,8 @@ def main() -> int:
 
     preload_thread = (
         _start_whisper_preload(args)
-        if (platform_result is None or args.subtitle_source == "auto") and should_preload_whisper(args, is_url_input)
+        if (platform_result is None or (args.subtitle_source == "auto" and args.verify_captions))
+        and should_preload_whisper(args, is_url_input)
         else None
     )
 
@@ -241,7 +242,12 @@ def main() -> int:
         if platform_result is not None:
             _, cues, metadata = platform_result
             emit_progress("transcribe", progress=0.0, message="Using platform captions with line-level timing")
-            if args.subtitle_source == "auto":
+            if args.subtitle_source == "auto" and not args.verify_captions:
+                # The video's own captions, in the sung language and written by the uploader, are the
+                # lyrics. Recognition is the slowest step after separation and is not run to second-guess them.
+                metadata = dict(metadata, lyrics_needs_review=True, lyrics_validation={"status": "skipped"})
+                print("Lyrics: platform captions, used without a recognition pass.", file=sys.stderr)
+            elif args.subtitle_source == "auto":
                 emit_progress("transcribe", progress=0.0, message="Checking captions against local recognition")
                 try:
                     observed, observed_metadata = transcribe(audio_path, args, preload_thread=preload_thread, title=title_hint)
@@ -338,6 +344,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sub-langs", help="yt-dlp subtitle language selector, e.g. zh.*,en.* or all,-live_chat.")
     parser.add_argument("--local-fallback", action="store_true", help="For URL auto mode, use local Whisper if no platform subtitles exist.")
     parser.add_argument("--force-local", action="store_true", help="Alias for --subtitle-source local.")
+    parser.add_argument(
+        "--verify-captions",
+        action="store_true",
+        help="In auto mode, also run local recognition and compare it with the platform captions; "
+        "captions that do not match the audio are replaced by the recognition draft. Off by default: "
+        "captions written by the uploader in the sung language are used as they are.",
+    )
     parser.add_argument("--keep-platform-subs", action="store_true", help="Keep raw subtitle files downloaded by yt-dlp.")
     parser.add_argument("--max-line-chars", type=int, default=42)
     parser.add_argument("--max-line-words", type=int, default=10)

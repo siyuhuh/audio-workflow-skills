@@ -36,10 +36,12 @@ class PlatformLyricsTests(unittest.TestCase):
             self.assertFalse(pipeline.valid_platform_cues(cues))
         self.assertTrue(pipeline.valid_platform_cues([pipeline.Cue(0, 2, "hello")]))
 
-    def run_workflow(self, captions=None, failure=None, source="auto", observed=None, asr_failure=None):
+    def run_workflow(self, captions=None, failure=None, source="auto", observed=None, asr_failure=None, verify=True):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             argv = ["generate_subtitles", "https://example.com/song", "--separate",
                     "--local-fallback", "--subtitle-source", source, "--output-dir", folder]
+            if verify:
+                argv.append("--verify-captions")
             stack.enter_context(patch("sys.argv", argv))
             stack.enter_context(patch.object(pipeline, "maybe_reexec_venv"))
             stack.enter_context(patch.object(pipeline, "emit_progress"))
@@ -63,6 +65,19 @@ class PlatformLyricsTests(unittest.TestCase):
         self.assertEqual(written[2], cues)
         self.assertEqual(written[3]["lyrics_validation"]["status"], "supported")
         self.assertTrue(written[3]["lyrics_needs_review"])
+
+    def test_captions_are_used_without_recognition_by_default(self):
+        cues = [pipeline.Cue(0, 2, "original lyrics from this recording")]
+        count, written = self.run_workflow(captions=("song", cues, {"source": "platform-subtitles"}), verify=False)
+        self.assertEqual(count, 0)
+        self.assertEqual(written[2], cues)
+        self.assertEqual(written[3]["lyrics_validation"]["status"], "skipped")
+        self.assertTrue(written[3]["lyrics_needs_review"])
+
+    def test_no_captions_still_runs_recognition_by_default(self):
+        count, written = self.run_workflow(captions=None, verify=False)
+        self.assertEqual(count, 1)
+        self.assertEqual(written[3]["lyrics_source"], "local_asr")
 
     def test_platform_only_does_not_load_asr(self):
         cues = [pipeline.Cue(0, 2, "original lyrics")]
