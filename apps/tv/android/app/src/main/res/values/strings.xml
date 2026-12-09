@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">VocalFlow TV</string>
     <string name="finding">正在找 Mac 上的 VocalFlow…</string>
-    <string name="list_hint">确认 开唱　·　▶ 到已点歌曲　·　菜单键 刷新 / 换地址</string>
+    <string name="list_hint">确认 开唱　·　▶ 到已点歌曲　·　菜单键 刷新 / 换地址 / 换样式</string>
     <string name="not_found_title">没找到 Mac 上的 VocalFlow</string>
     <string name="not_found_detail">确认 Mac 没有睡眠、歌曲服务开着，并且和电视在同一个 Wi-Fi 下。</string>
     <string name="load_failed_title">连上了，但歌单没读出来</string>
@@ -16,6 +16,10 @@
     <string name="ok">确定</string>
     <string name="cancel">取消</string>
     <string name="refresh">刷新歌单</string>
+    <string name="look_list">换成列表</string>
+    <string name="look_pile">换成唱片堆</string>
+    <string name="pile_label">曲库</string>
+    <string name="tag_no_lyrics">无歌词</string>
     <string name="tag_backing">伴奏</string>
     <string name="tag_no_backing">无伴奏</string>
     <string name="tag_video">MV</string>
@@ -27,9 +31,14 @@
     <string name="role_original_swap">原唱　·　▲ 换伴奏</string>
     <string name="only_original">这首歌没有伴奏，只能放原唱</string>
     <string name="only_backing">这首歌只有伴奏</string>
-    <string name="preparing">正在准备…</string>
-    <string name="preparing_video">正在为这台电视转换 MV，第一次要等十几秒…</string>
-    <string name="player_hint">确认 暂停　·　◀ ▶ 快退 / 快进　·　▲ 原唱 / 伴奏　·　▼ 歌词偏移</string>
+    <string name="preparing">马上开始</string>
+    <string name="preparing_video">正在为这台电视转换 MV，第一次要等十几秒</string>
+    <string name="mv_loading">MV 载入中</string>
+    <string name="player_hint">确认 暂停　·　◀ ▶ 快退 / 快进　·　▲ 原唱 / 伴奏　·　▼ 歌词偏移　·　菜单键 菜单</string>
+    <string name="mic_title">话筒</string>
+    <string name="menu_title">菜单</string>
+    <string name="lyrics_on">歌词：显示</string>
+    <string name="lyrics_off">歌词：隐藏</string>
     <string name="offset_hint">◀ ▶ 调整　·　▼ 完成</string>
     <string name="paused">已暂停</string>
     <string name="room_title">手机点歌</string>

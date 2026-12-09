@@ -11,8 +11,8 @@ android {
         applicationId = "com.gottaegbert.vocalflow.tv"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 10
+        versionName = "0.8.0"
     }
 
     buildTypes {
@@ -30,6 +30,9 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    testOptions {
+        unitTests.all { it.testLogging { showStandardStreams = true } }
+    }
     lint {
         checkReleaseBuilds = false
     }
@@ -44,4 +47,5 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     // Draws the QR code a phone scans to open the song request page.
     implementation("com.google.zxing:core:3.5.3")
+    testImplementation("junit:junit:4.13.2")
 }

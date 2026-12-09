@@ -1,6 +1,9 @@
 package com.gottaegbert.vocalflow.tv
 
 import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,18 +19,25 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
+import kotlin.math.min
 
 /**
- * The song list: every song in the library, newest first. Confirm starts singing. Beside it, the
+ * The library: every song, newest first, as a pile of records (or, from the menu, as the plain
+ * list it was before). Confirm starts singing. Beside it, the
  * QR code a phone scans to ask for songs, and the songs asked for; when one becomes ready while
  * this screen is showing, the singing starts by itself.
  */
 class MainActivity : BaseActivity() {
     private val io = Executors.newSingleThreadExecutor()
+    private val pictures = Executors.newFixedThreadPool(2)
     private val handler = Handler(Looper.getMainLooper())
+    private val prefs by lazy { getSharedPreferences("library", Context.MODE_PRIVATE) }
     private lateinit var finder: ServerFinder
     private lateinit var list: RecyclerView
+    private lateinit var pile: PileView
     private lateinit var loading: TextView
     private lateinit var empty: View
     private lateinit var emptyTitle: TextView
@@ -67,6 +77,9 @@ class MainActivity : BaseActivity() {
         list.layoutManager = LinearLayoutManager(this)
         list.adapter = adapter
         list.itemAnimator = null
+        pile = findViewById(R.id.pile)
+        pile.onPick = { song -> base?.let { startActivity(PlayerActivity.intent(this, it, song)) } }
+        pile.onWantCover = ::fetchCover
         roomPanel = findViewById(R.id.roomPanel)
         qr = findViewById(R.id.qr)
         roomCaption = findViewById(R.id.roomCaption)
@@ -99,19 +112,86 @@ class MainActivity : BaseActivity() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         io.shutdownNow()
+        pictures.shutdownNow()
         super.onDestroy()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_MENU && event.repeatCount == 0) {
             AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setItems(arrayOf(getString(R.string.refresh), getString(R.string.enter_address))) { _, which ->
-                    if (which == 0) load() else askAddress()
+                .setItems(
+                    arrayOf(
+                        getString(R.string.refresh), getString(R.string.enter_address),
+                        getString(if (asPile) R.string.look_list else R.string.look_pile),
+                    ),
+                ) { _, which ->
+                    when (which) {
+                        0 -> load()
+                        1 -> askAddress()
+                        else -> switchLook()
+                    }
                 }
                 .show()
             return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    /** Whether the library shows as the pile of records; the plain list is the other way. */
+    private var asPile: Boolean
+        get() = prefs.getBoolean("pile", true)
+        set(value) = prefs.edit().putBoolean("pile", value).apply()
+
+    private fun library(): View = if (asPile) pile else list
+
+    private fun switchLook() {
+        asPile = !asPile
+        if (adapter.itemCount == 0) return
+        show(library())
+        if (asPile) pile.requestFocus() else focusFirstRow()
+    }
+
+    /** Reads a song's cover from the server, cut square and small enough for a pile of them. */
+    private fun fetchCover(songId: String) {
+        val base = base ?: return
+        pictures.execute {
+            val picture = runCatching { squareCover("$base/media/$songId/cover") }.getOrNull()
+            val cover = if (picture == null) {
+                PileCover(null, PLAIN_RECORD, inkOn(PLAIN_RECORD))
+            } else {
+                val small = Bitmap.createScaledBitmap(picture, 16, 16, true)
+                val pixels = IntArray(256)
+                small.getPixels(pixels, 0, 16, 0, 0, 16, 16)
+                val tint = coverTint(pixels)
+                PileCover(picture, tint, inkOn(tint))
+            }
+            runOnUiThread { if (!isDestroyed && base == this.base) pile.setCover(songId, cover) }
+        }
+    }
+
+    private fun squareCover(url: String): Bitmap? {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 5000
+        connection.readTimeout = 15000
+        val bytes = try {
+            if (connection.responseCode != 200) return null
+            connection.inputStream.use { it.readBytes() }
+        } finally {
+            connection.disconnect()
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val shorter = min(bounds.outWidth, bounds.outHeight)
+        if (shorter <= 0) return null
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.RGB_565
+            inSampleSize = 1
+            while (shorter / (inSampleSize * 2) >= COVER_SIDE) inSampleSize *= 2
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+        val side = min(decoded.width, decoded.height)
+        val square = Bitmap.createBitmap(decoded, (decoded.width - side) / 2, (decoded.height - side) / 2, side, side)
+        return if (side > COVER_SIDE) Bitmap.createScaledBitmap(square, COVER_SIDE, COVER_SIDE, true) else square
     }
 
     private fun load() {
@@ -125,6 +205,7 @@ class MainActivity : BaseActivity() {
                 if (found != base) {
                     watcher?.stop()
                     watcher = null
+                    pile.clearCovers()
                 }
                 base = found
                 when {
@@ -135,8 +216,11 @@ class MainActivity : BaseActivity() {
                         status.text = "${found.removePrefix("http://")}　·　${songs.size} 首"
                         adapter.songs = songs
                         adapter.notifyDataSetChanged()
-                        show(list)
-                        if (!hadSongs) focusFirstRow()
+                        pile.songs = songs
+                        show(library())
+                        if (!hadSongs) {
+                            if (asPile) pile.requestFocus() else focusFirstRow()
+                        }
                         watch()
                     }
                 }
@@ -156,10 +240,10 @@ class MainActivity : BaseActivity() {
     }
 
     private fun show(view: View) {
-        for (candidate in arrayOf(list, loading, empty)) {
+        for (candidate in arrayOf(list, pile, loading, empty)) {
             candidate.visibility = if (candidate === view) View.VISIBLE else View.GONE
         }
-        roomPanel.visibility = if (view === list) View.VISIBLE else View.GONE
+        roomPanel.visibility = if (view === list || view === pile) View.VISIBLE else View.GONE
     }
 
     /** Follows the queue of the server now in use, while this screen is in front. */
@@ -224,6 +308,7 @@ class MainActivity : BaseActivity() {
                 if (songs != null) {
                     adapter.songs = songs
                     adapter.notifyDataSetChanged()
+                    pile.songs = songs
                     status.text = "${base.removePrefix("http://")}　·　${songs.size} 首"
                 }
                 if (song == null) {
@@ -239,6 +324,7 @@ class MainActivity : BaseActivity() {
     private fun showEmpty(title: Int, detail: String, statusText: String) {
         adapter.songs = emptyList()
         adapter.notifyDataSetChanged()
+        pile.songs = emptyList()
         emptyTitle.setText(title)
         emptyDetail.text = detail
         status.text = statusText.removePrefix("http://")
@@ -291,7 +377,7 @@ class MainActivity : BaseActivity() {
             holder.title.text = song.title
             holder.backing.setText(if (song.hasBacking) R.string.tag_backing else R.string.tag_no_backing)
             holder.backing.alpha = if (song.hasBacking) 1f else 0.5f
-            holder.video.visibility = if (song.hasVideo) View.VISIBLE else View.GONE
+            holder.video.visibility = if (song.hasVideo || song.onlineVideo) View.VISIBLE else View.GONE
             holder.lyrics.visibility = if (song.hasLyrics) View.VISIBLE else View.GONE
             holder.lyrics.setText(if (song.wordTimed) R.string.tag_words else R.string.tag_lines)
             holder.duration.text = clock((song.durationSec * 1000).toLong())
@@ -348,6 +434,9 @@ class MainActivity : BaseActivity() {
         val duration: TextView = view.findViewById(R.id.duration)
     }
 }
+
+/** The side of a cover as the pile keeps it, in pixels: enough for a record half the screen wide, seen at a slant. */
+private const val COVER_SIDE = 384
 
 /** 83000 → "1:23". */
 fun clock(ms: Long): String {

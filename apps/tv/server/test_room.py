@@ -40,6 +40,82 @@ class RoomTest(unittest.TestCase):
         state = self.room.request({"input": "https://example.com/watch?v=ccccccccccc", "title": "New"})
         self.assertEqual((state["queue"][0]["status"], state["queue"][0]["songId"]), ("queued", None))
 
+    def test_a_song_that_waits_is_not_added_twice(self) -> None:
+        self.room.request({"songId": "aaaaaaaaaaa"})
+        with self.assertRaises(server.RoomError):
+            self.room.request({"songId": "aaaaaaaaaaa"})
+        with self.assertRaises(server.RoomError):
+            self.room.request({"input": "https://youtu.be/aaaaaaaaaaa"})
+        self.room.request({"input": "https://example.com/watch?v=ccccccccccc", "title": "New"})
+        with self.assertRaises(server.RoomError):
+            self.room.request({"input": "https://www.youtube.com/watch?v=ccccccccccc&t=10", "title": "Same"})
+        self.assertEqual(len(self.room.status()["queue"]), 2)
+        # Once the TV has started it, it can be asked for again.
+        first = self.room.status()["queue"][0]["id"]
+        self.room.remove(first, started=True)
+        self.room.request({"songId": "aaaaaaaaaaa"})
+        self.assertEqual(len(self.room.status()["queue"]), 2)
+
+    def test_search_asks_studio_for_the_page_and_marks_library_songs(self) -> None:
+        asked = []
+
+        def studio(path, body=None, timeout=4.0):
+            asked.append((path, body))
+            return [
+                {"videoId": "aaaaaaaaaaa", "title": "Have", "url": "https://youtu.be/aaaaaaaaaaa", "platform": "youtube"},
+                {"videoId": "BV1xx411c7mD", "title": "New", "url": "https://www.bilibili.com/video/BV1xx411c7mD", "platform": "bilibili"},
+                {"title": "no link"},
+            ]
+
+        self.room.call = studio
+        rows = self.room.search("song", 2)
+        self.assertEqual(asked, [("/api/media-search", {"query": "song", "page": 2})])
+        self.assertEqual([(row["songId"], row["platform"]) for row in rows], [("aaaaaaaaaaa", "youtube"), (None, "bilibili")])
+
+    def test_search_with_an_older_studio_asks_both_platforms(self) -> None:
+        asked = []
+
+        def studio(path, body=None, timeout=4.0):
+            asked.append(path)
+            if path == "/api/media-search":
+                raise server.urllib.error.HTTPError(path, 404, "Not found", None, None)
+            return [{"videoId": "x", "title": "Song", "url": path, "durationSec": 200}]
+
+        self.room.call = studio
+        self.assertEqual(len(self.room.search("song")), 2)
+        self.assertEqual(self.room.search("song", 2), [])
+        self.assertEqual(sorted(set(asked)), ["/api/bilibili-search", "/api/media-search", "/api/youtube-search"])
+
+    def test_a_cover_is_asked_for_once_and_kept(self) -> None:
+        asked = []
+
+        def studio(media_id: str) -> bytes:
+            asked.append(media_id)
+            return b"\xff\xd8picture" if media_id == "aaaaaaaaaaa" else b""
+
+        self.room.studio_cover = studio
+        self.assertEqual(self.room.cover("aaaaaaaaaaa"), b"\xff\xd8picture")
+        self.assertEqual(self.room.cover("aaaaaaaaaaa"), b"\xff\xd8picture")
+        # A song Studio has no picture for is not asked about again right away.
+        self.assertIsNone(self.room.cover("bbbbbbbbbbb"))
+        self.assertIsNone(self.room.cover("bbbbbbbbbbb"))
+        self.assertEqual(asked, ["aaaaaaaaaaa", "bbbbbbbbbbb"])
+        # An id is never part of a path it could climb out of.
+        self.assertIsNone(self.room.cover("../../etc"))
+        self.assertEqual(server.picture_type(b"\x89PNG\r\n\x1a\n...."), "image/png")
+
+    def test_an_artist_list_is_an_extra(self) -> None:
+        self.room.call = lambda path, body=None, timeout=4.0: {"artist": "A", "songs": ["one", "two"]}
+        self.assertEqual(self.room.artist("A"), {"artist": "A", "songs": ["one", "two"]})
+        self.room.call = lambda path, body=None, timeout=4.0: None
+        self.assertIsNone(self.room.artist("A"))
+
+        def gone(path, body=None, timeout=4.0):
+            raise OSError("Studio is not running")
+
+        self.room.call = gone
+        self.assertIsNone(self.room.artist("A"))
+
     def test_only_links_and_known_songs_are_taken(self) -> None:
         for body in ({"input": "/etc/passwd"}, {"input": "file:///etc/passwd"}, {"songId": "nope"}, {}):
             with self.assertRaises(server.RoomError):
@@ -59,6 +135,16 @@ class RoomTest(unittest.TestCase):
         self.assertEqual((now["requestedBy"], now["playing"], now["role"]), ("Bo", True, "backing"))
         self.room.tv_state({})
         self.assertIsNone(self.room.status()["nowPlaying"])
+
+    def test_the_key_and_the_intro_reach_the_phones(self) -> None:
+        self.room.tv_state({"songId": "aaaaaaaaaaa", "key": -2, "intro": True})
+        now = self.room.status()["nowPlaying"]
+        self.assertEqual((now["key"], now["intro"]), (-2, True))
+        self.room.tv_state({"songId": "aaaaaaaaaaa", "key": "high", "intro": "yes"})
+        now = self.room.status()["nowPlaying"]
+        self.assertEqual((now["key"], now["intro"]), (0, False))
+        for action in ("keyup", "keydown", "keyreset", "intro"):
+            self.assertIn(action, server.ACTIONS)
 
     def test_retry_puts_a_failed_request_back(self) -> None:
         item_id = self.room.request({"input": "https://example.com/x"})["queue"][0]["id"]
@@ -90,6 +176,43 @@ class RoomTest(unittest.TestCase):
         found = server.media_ids(["/x/Title [abc_DEF-123].wav", "https://youtu.be/ZZZZZZZZZZZ",
                                   "https://www.bilibili.com/video/BV1L1qzYKEJm/"])
         self.assertEqual(found, ["abc_DEF-123", "ZZZZZZZZZZZ", "BV1L1qzYKEJm"])
+
+
+    def test_moving_and_shuffling_keep_every_request(self) -> None:
+        links = [f"https://example.com/watch?v={letter * 11}" for letter in "xyz"]
+        ids = [self.room.request({"input": link, "title": link})["queue"][-1]["id"] for link in links]
+        order = lambda: [item["id"] for item in self.room.status()["queue"]]
+        self.room.move(ids[2], -1)
+        self.assertEqual(order(), [ids[0], ids[2], ids[1]])
+        self.room.move(ids[0], 1)
+        self.assertEqual(order(), [ids[2], ids[0], ids[1]])
+        self.room.move(ids[2], -1)  # already first
+        self.room.move(ids[1], 1)   # already last
+        self.room.move(ids[1], 5)   # not a step
+        self.assertEqual(order(), [ids[2], ids[0], ids[1]])
+        self.room.shuffle()
+        self.assertEqual(sorted(order()), sorted(ids))
+
+class SearchOrder(unittest.TestCase):
+    def test_songs_first_and_nothing_over_ten_minutes(self):
+        youtube = [
+            {"url": "y1", "title": "一首歌 演唱会全场", "durationSec": 7200},
+            {"url": "y2", "title": "一首歌 Reaction", "durationSec": 300},
+            {"url": "y3", "title": "一首歌 Official MV", "durationSec": 245},
+            {"url": "y4", "title": "一首歌 片段", "durationLabel": "0:40"},
+        ]
+        bilibili = [
+            {"url": "b1", "title": "一首歌 现场", "durationLabel": "4:30"},
+            {"url": "b2", "title": "一首歌 一小时循环", "durationLabel": "1:00:00"},
+            {"url": "b3", "title": "一首歌", "durationLabel": ""},
+            {"url": "y3", "title": "again", "durationSec": 245},
+        ]
+        order = [row["url"] for row in server.rank_search([youtube, bilibili])]
+        self.assertEqual(order, ["b1", "y3", "y2", "y4", "b3"])
+
+    def test_long_results_are_shown_when_there_is_nothing_else(self):
+        rows = [{"url": "a", "title": "演唱会", "durationSec": 5400}]
+        self.assertEqual(server.rank_search([rows, []]), rows)
 
 
 if __name__ == "__main__":

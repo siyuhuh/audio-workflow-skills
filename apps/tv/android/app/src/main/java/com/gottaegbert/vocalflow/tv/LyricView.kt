@@ -24,9 +24,28 @@ class LyricView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     /** Playback position with the user's lyric offset already applied. */
     var positionMs: Long = 0
 
+    /** Off for an MV that carries its own subtitles: no lines, and no dark band over the MV's. */
+    var shown = true
+
+    /** Text size against the standard one. */
+    var scale = 1f
+
+    /** The colour the sung part of a line fills with: one of [COLOURS]. */
+    var colour = 0
+        set(value) {
+            field = value.coerceIn(0, COLOURS.size - 1)
+            sungColor = COLOURS[field]
+            dot.color = sungColor
+        }
+
+    /** How the sung part is set off: [OUTLINE], [GLOW] or [BLOCK]. */
+    var look = OUTLINE
+
     private val upcomingColor = 0xFFF4F6EE.toInt()
     private val nextColor = 0xB3F4F6EE.toInt()
-    private val sungColor = context.getColor(R.color.accent)
+    private var sungColor = COLOURS[0]
+    private val ink = context.getColor(R.color.ink)
+    private val block = Paint()
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -39,7 +58,7 @@ class LyricView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     }
     private val scrim = Paint()
     private val topScrim = Paint()
-    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = sungColor }
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOURS[0] }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         scrim.shader = LinearGradient(
@@ -53,17 +72,17 @@ class LyricView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
 
     override fun onDraw(canvas: Canvas) {
         val h = height.toFloat()
-        canvas.drawRect(0f, h * 0.55f, width.toFloat(), h, scrim)
+        if (shown) canvas.drawRect(0f, h * 0.55f, width.toFloat(), h, scrim)
         canvas.drawRect(0f, 0f, width.toFloat(), h * 0.16f, topScrim)
-        if (lines.isEmpty()) return
+        if (lines.isEmpty() || !shown) return
 
         val pos = positionMs
         val index = indexAt(pos)
         val current = lines.getOrNull(index)
         val next = lines.getOrNull(index + 1)
-        val mainSize = h * 0.078f
+        val mainSize = h * 0.078f * scale
         val mainBaseline = h * 0.80f
-        val subSize = h * 0.05f
+        val subSize = h * 0.05f * scale
         val subBaseline = h * 0.905f
 
         val stillSinging = current != null &&
@@ -114,7 +133,7 @@ class LyricView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
             textWidth = fill.measureText(text)
         }
         outline.textSize = fill.textSize
-        outline.strokeWidth = fill.textSize * 0.14f
+        outline.strokeWidth = fill.textSize * if (look == GLOW) 0.07f else 0.14f
         return (width - textWidth) / 2f
     }
 
@@ -136,9 +155,30 @@ class LyricView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         val sung = if (line.words == null) fill.measureText(text) else sungWidth(line, line.words, pos)
         if (sung > 0f) {
             canvas.save()
-            canvas.clipRect(x, baseline - fill.textSize * 1.4f, x + sung, baseline + fill.textSize * 0.6f)
-            fill.color = sungColor
-            canvas.drawText(text, x, baseline, fill)
+            when (look) {
+                BLOCK -> {
+                    // A marker pen: the sung part sits dark on a bar of the colour.
+                    val pad = fill.textSize * 0.12f
+                    canvas.clipRect(x - pad, baseline - fill.textSize * 1.4f, x + sung, baseline + fill.textSize * 0.6f)
+                    block.color = sungColor
+                    canvas.drawRect(x - pad, baseline - fill.textSize * 0.98f, x + sung, baseline + fill.textSize * 0.3f, block)
+                    fill.color = ink
+                    canvas.drawText(text, x, baseline, fill)
+                }
+                GLOW -> {
+                    // Clipped wide of the letters, so the light can spill above and below them.
+                    canvas.clipRect(x - fill.textSize, baseline - fill.textSize * 2f, x + sung, baseline + fill.textSize)
+                    fill.color = sungColor
+                    fill.setShadowLayer(fill.textSize * 0.3f, 0f, 0f, sungColor)
+                    canvas.drawText(text, x, baseline, fill)
+                    fill.clearShadowLayer()
+                }
+                else -> {
+                    canvas.clipRect(x, baseline - fill.textSize * 1.4f, x + sung, baseline + fill.textSize * 0.6f)
+                    fill.color = sungColor
+                    canvas.drawText(text, x, baseline, fill)
+                }
+            }
             canvas.restore()
         }
         return x
@@ -160,11 +200,19 @@ class LyricView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         return sung
     }
 
-    private companion object {
-        const val LINGER_MS = 800L
-        const val SHORT_GAP_MS = 2500L
-        const val LEAD_IN_MS = 6000L
-        const val COUNTDOWN_GAP_MS = 5000L
-        const val COUNTDOWN_MS = 3000L
+    companion object {
+        const val OUTLINE = 0
+        const val GLOW = 1
+        const val BLOCK = 2
+        val LOOK_NAMES = arrayOf("描边", "发光", "色块")
+
+        /** Terracotta, sage, lake blue, amber and paper white. */
+        val COLOURS = intArrayOf(0xFFE0895A.toInt(), 0xFFA9B5A0.toInt(), 0xFF7FB0D6.toInt(), 0xFFE6BE5A.toInt(), 0xFFFFFFFF.toInt())
+        val COLOUR_NAMES = arrayOf("赤陶", "鼠尾草绿", "湖蓝", "琥珀", "白")
+        private const val LINGER_MS = 800L
+        private const val SHORT_GAP_MS = 2500L
+        private const val LEAD_IN_MS = 6000L
+        private const val COUNTDOWN_GAP_MS = 5000L
+        private const val COUNTDOWN_MS = 3000L
     }
 }

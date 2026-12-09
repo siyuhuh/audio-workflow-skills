@@ -16,22 +16,23 @@
         app:surface_type="surface_view"
         app:use_controller="false" />
 
-    <!-- Shown instead of a picture when the song has no MV. -->
-    <TextView
-        android:id="@+id/stageTitle"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:layout_marginStart="80dp"
-        android:layout_marginTop="150dp"
-        android:layout_marginEnd="80dp"
-        android:gravity="center"
-        android:maxLines="2"
-        android:textAlignment="center"
-        android:textColor="@color/sage"
-        android:textSize="34sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
+    <!-- Over the video until a picture shows, and for the whole song when it has no MV. -->
+    <FrameLayout
+        android:id="@+id/stageLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <com.gottaegbert.vocalflow.tv.ShaderView
+            android:id="@+id/stageShader"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <com.gottaegbert.vocalflow.tv.StageView
+            android:id="@+id/stage"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </FrameLayout>
 
     <com.gottaegbert.vocalflow.tv.LyricView
         android:id="@+id/lyrics"
@@ -128,10 +129,12 @@
         android:layout_gravity="center"
         android:layout_marginStart="80dp"
         android:layout_marginEnd="80dp"
-        android:text="@string/preparing"
+        android:background="@color/hud"
+        android:padding="18dp"
         android:textAlignment="center"
-        android:textColor="@color/text_dim"
-        android:textSize="18sp" />
+        android:textColor="@color/text"
+        android:textSize="18sp"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/hint"
@@ -158,6 +161,109 @@
         android:shadowRadius="6"
         android:textColor="@color/text_dim"
         android:textSize="12sp" />
+
+    <!-- Opened with the menu key. -->
+    <LinearLayout
+        android:id="@+id/menuPanel"
+        android:layout_width="340dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginEnd="24dp"
+        android:background="@color/hud"
+        android:orientation="vertical"
+        android:paddingTop="16dp"
+        android:paddingBottom="14dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/menu_title"
+            android:textColor="@color/text"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:id="@+id/menuRows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <TextView
+            android:id="@+id/menuHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginEnd="18dp"
+            android:lineSpacingExtra="2dp"
+            android:minLines="2"
+            android:textColor="@color/text_dim"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- The microphone and its reverb, reached from the menu. -->
+    <LinearLayout
+        android:id="@+id/micPanel"
+        android:layout_width="340dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginEnd="24dp"
+        android:background="@color/hud"
+        android:orientation="vertical"
+        android:paddingTop="16dp"
+        android:paddingBottom="14dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:text="@string/mic_title"
+            android:textColor="@color/text"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/micStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:layout_marginTop="6dp"
+            android:layout_marginEnd="18dp"
+            android:lineSpacingExtra="2dp"
+            android:textColor="@color/text_dim"
+            android:textSize="12sp" />
+
+        <com.gottaegbert.vocalflow.tv.ProgressStrip
+            android:id="@+id/micLevel"
+            android:layout_width="match_parent"
+            android:layout_height="8dp"
+            android:layout_marginStart="18dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginEnd="18dp"
+            android:layout_marginBottom="8dp" />
+
+        <LinearLayout
+            android:id="@+id/micRows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <TextView
+            android:id="@+id/micHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginEnd="18dp"
+            android:lineSpacingExtra="2dp"
+            android:minLines="2"
+            android:textColor="@color/text_dim"
+            android:textSize="11sp" />
+    </LinearLayout>
 
     <com.gottaegbert.vocalflow.tv.ProgressStrip
         android:id="@+id/progress"

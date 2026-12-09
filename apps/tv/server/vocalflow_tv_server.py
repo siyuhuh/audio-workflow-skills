@@ -10,7 +10,8 @@ that is not in the folder yet is made by VocalFlow Studio, when it is running
 on this machine.
 
 Standard library only. ffprobe and ffmpeg are used when present (video codec,
-duration, H.264 copies for TVs that cannot decode the original).
+duration, H.264 copies for TVs that cannot decode the original), and yt-dlp to
+play the MV of a song whose package has no video (see OnlineVideos).
 
     python3 vocalflow_tv_server.py [--library DIR] [--port 8770]
 """
@@ -18,10 +19,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import ipaddress
 import json
 import mimetypes
 import os
+import random
 import re
 import shutil
 import socket
@@ -34,7 +37,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 DEFAULT_PORT = 8770
 SERVICE_TYPE = "_vocalflow-tv._tcp"
@@ -44,6 +47,7 @@ LYRIC_EXT = {".json", ".ass", ".lrc"}
 MEDIA_ID = re.compile(r"\[([A-Za-z0-9_-]{6,20})\]")
 RESCAN_AFTER = 10.0  # seconds
 STUDIO_URL = "http://127.0.0.1:5175"  # VocalFlow Studio's local web API
+COVER_RETRY = 10 * 60  # seconds before Studio is asked again for a cover it did not have
 REMOTE_PAGE = Path(__file__).with_name("remote.html")
 # The options Studio's own "process this request" button runs a queued song with.
 JOB_DEFAULTS = {
@@ -52,6 +56,15 @@ JOB_DEFAULTS = {
     "model": "small", "language": "", "subLangs": "", "browser": "", "cookies": "", "formats": ["lrc"],
 }
 MAX_DEPTH = 3
+# Search results: the same rule as Studio's (rankMediaSearchResults in
+# apps/desktop/src/renderer/lib/captureInput.ts); change both together.
+SEARCH_MAX_SECONDS = 10 * 60
+SEARCH_MAX_PAGE = 5  # Studio stops at this page of a search
+SONG_SECONDS = (90, 7 * 60 + 30)
+NOT_A_SONG = re.compile(
+    r"reaction|tutorial|lesson|how to|interview|podcast|vlog|trailer|teaser|behind the scenes|full album|playlist"
+    r"|compilation|non[- ]?stop|\b\d+\s*(hours?|小时|小時)|反应|反應|教学|教學|教程|解析|解说|解說|讲解|講解|乐评|樂評"
+    r"|采访|採訪|访谈|訪談|预告|預告|花絮|合集|串烧|串燒|歌单|歌單|循环|循環|盘点|盤點|排行", re.I)
 CONTENT_TYPES = {
     ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac",
     ".ogg": "audio/ogg", ".opus": "audio/ogg", ".aac": "audio/aac",
@@ -71,6 +84,21 @@ def find_tool(name: str) -> str | None:
 
 FFPROBE = find_tool("ffprobe")
 FFMPEG = find_tool("ffmpeg")
+
+
+def byte_range(header: str | None, size: int) -> tuple[int, int, bool] | None:
+    """What a Range header asks of `size` bytes: (first, last, partial). None when it cannot be met."""
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip()) if header else None
+    if not match or not (match.group(1) or match.group(2)):
+        return 0, size - 1, False
+    if match.group(1):
+        start = int(match.group(1))
+        end = min(int(match.group(2)), size - 1) if match.group(2) else size - 1
+    else:
+        start, end = max(size - int(match.group(2)), 0), size - 1
+    if start > end or start >= size:
+        return None
+    return start, end, True
 
 
 # --------------------------------------------------------------------------- lyrics
@@ -374,17 +402,189 @@ class Library:
         threading.Thread(target=run, daemon=True).start()
 
 
+# --------------------------------------------------------------------------- online MVs
+
+YOUTUBE_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+BILIBILI_ID = re.compile(r"BV[0-9A-Za-z]{10}")
+# The picture only, since the sound comes from the song package: H.264, which every TV decodes,
+# over plain HTTP, so the bytes can be passed on with Range.
+MV_FORMAT = ("bv*[vcodec^=avc1][height<=1080][protocol^=http]/bv*[vcodec^=avc][height<=1080][protocol^=http]"
+             "/b[vcodec^=avc1][protocol^=http]")
+MV_KEEP = 3 * 3600.0     # seconds an address is used before it is looked up again
+MV_REST = 1200.0         # seconds without lookups on a platform that says it has had too many
+MV_RETRY = 300.0         # seconds before a song that had no MV is tried again
+MV_LOOKUP = 45.0         # seconds a lookup may take
+MV_CHUNK = 8 * 1024 * 1024  # platforms slow down one long download; they serve short ranges at full speed
+
+
+def source_url(media_id: str) -> str | None:
+    """The page a song came from, read from the id in its file names."""
+    if BILIBILI_ID.fullmatch(media_id):
+        return f"https://www.bilibili.com/video/{media_id}"
+    if YOUTUBE_ID.fullmatch(media_id):
+        return f"https://www.youtube.com/watch?v={media_id}"
+    return None
+
+
+def find_ytdlp() -> list[str] | None:
+    """The command that runs yt-dlp: the one on the PATH, or the one VocalFlow Studio carries."""
+    tool = find_tool("yt-dlp")
+    if tool:
+        return [tool]
+    for apps in (Path("/Applications"), Path.home() / "Applications"):
+        folder = apps / "VocalFlow Studio.app" / "Contents" / "Resources" / "python-runtime" / "python" / "bin"
+        for python in sorted(folder.glob("python3.*")):
+            if python.suffix[1:].isdigit() and os.access(python, os.X_OK):
+                node = folder / "node"
+                return [str(python), "-s", "-m", "yt_dlp", *(["--js-runtimes", f"node:{node}"] if node.exists() else [])]
+    return None
+
+
+def open_range(url: str, headers: dict, start: int, end: int, timeout: float = 20.0):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={**headers, "Range": f"bytes={start}-{end}"}),
+                                  timeout=timeout)
+
+
+class OnlineVideos:
+    """The MV of a song whose package has no video, played from where the song came from.
+
+    Studio no longer saves the MV with a song; its own Room plays the picture from the platform.
+    The TV gets the same picture through this server: yt-dlp finds the address of an H.264
+    stream, and /media/<id>/mv passes its bytes on, so a TV that cannot reach the platform, or
+    cannot send the headers the platform asks for, still plays it. Nothing is written to disk.
+    An address lasts a few hours and is looked up again after that.
+
+    A song's entry is "pending" while it is looked up, then "ready" or "none".
+    """
+
+    def __init__(self, ytdlp: list[str] | None, look_up=None) -> None:
+        self.ytdlp = ytdlp
+        self.look_up = look_up or self.ask_ytdlp
+        self.enabled = bool(ytdlp or look_up)
+        self.changed = threading.Condition()
+        self.entries: dict[str, dict] = {}
+        self.slots = threading.Semaphore(2)
+        self.resting: dict[str, float] = {}  # platform host -> when lookups there may start again
+
+    def offers(self, media_id: str) -> bool:
+        return self.enabled and source_url(media_id) is not None
+
+    def want(self, media_id: str) -> dict | None:
+        """The song's entry, starting a lookup when there is none that still holds."""
+        if not self.offers(media_id):
+            return None
+        with self.changed:
+            entry = self.entries.get(media_id)
+            if entry and (entry["state"] == "pending" or time.time() < entry["until"]):
+                return entry
+            entry = self.entries[media_id] = {"state": "pending", "until": 0.0}
+        threading.Thread(target=self.find, args=(media_id, entry), daemon=True).start()
+        return entry
+
+    def find(self, media_id: str, entry: dict) -> None:
+        started = time.time()
+        page = source_url(media_id)
+        host = urlparse(page).hostname or ""
+        if time.time() < self.resting.get(host, 0.0):
+            # The platform is turning this network away. Asking again only makes that last longer.
+            with self.changed:
+                entry.update(state="none", until=self.resting[host])
+                self.changed.notify_all()
+            return
+        with self.slots:
+            try:
+                found = self.look_up(page)
+            except Exception as error:  # a lookup must always end the wait
+                log(f"mv: {media_id}: {error}")
+                found = None
+        with self.changed:
+            if found:
+                entry.update(found, state="ready", until=min(time.time() + MV_KEEP, found.get("until", float("inf"))))
+            else:
+                entry.update(state="none", until=time.time() + MV_RETRY)
+            self.changed.notify_all()
+        log(f"mv: {media_id} " + (f"ready, {found.get('height') or '?'}p, {found['size'] >> 20} MB" if found else "none")
+            + f" after {time.time() - started:.1f}s")
+
+    def status(self, media_id: str, wait: float = 0.0) -> dict:
+        """What the TV asks before it shows an MV. Waits up to `wait` seconds for a lookup to end."""
+        entry = self.want(media_id)
+        if entry is None:
+            return {"status": "none"}
+        deadline = time.time() + wait
+        with self.changed:
+            while entry["state"] == "pending" and time.time() < deadline:
+                self.changed.wait(deadline - time.time())
+            if entry["state"] != "ready":
+                return {"status": entry["state"]}
+            return {"status": "ready", "url": f"/media/{media_id}/mv", "height": entry.get("height")}
+
+    def ready(self, media_id: str) -> dict | None:
+        with self.changed:
+            entry = self.entries.get(media_id)
+            return entry if entry and entry["state"] == "ready" else None
+
+    def forget(self, media_id: str, entry: dict) -> None:
+        """Drops an address the platform no longer honours, so the next ask looks it up again."""
+        with self.changed:
+            if self.entries.get(media_id) is entry:
+                del self.entries[media_id]
+
+    def ask_ytdlp(self, page: str) -> dict | None:
+        command = [*self.ytdlp, "--no-playlist", "--no-warnings", "--socket-timeout", "20", "-f", MV_FORMAT,
+                   "-O", "%(.{url,http_headers,height})j", page]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=MV_LOOKUP)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if done.returncode != 0 and re.search(r"HTTP Error 429|not a bot", done.stderr or ""):
+            host = urlparse(page).hostname or ""
+            self.resting[host] = time.time() + MV_REST
+            log(f"mv: {host} is turning requests away; no lookups there for {int(MV_REST / 60)} minutes")
+        line = next((text for text in reversed(done.stdout.splitlines()) if text.startswith("{")), None)
+        if done.returncode != 0 or line is None:
+            return None
+        try:
+            info = json.loads(line)
+        except ValueError:
+            return None
+        url = info.get("url")
+        if not isinstance(url, str) or not re.match(r"https?://", url):
+            return None
+        headers = {str(name): str(value) for name, value in (info.get("http_headers") or {}).items()}
+        try:
+            with open_range(url, headers, 0, 0) as answer:
+                size = int((answer.headers.get("Content-Range") or "").rpartition("/")[2])
+        except (OSError, ValueError):
+            return None  # no Range, no seeking: not a stream the TV can play
+        found = {"url": url, "headers": headers, "size": size, "height": info.get("height")}
+        # Both platforms write the time the address stops working into it.
+        stamp = parse_qs(urlparse(url).query)
+        for name in ("expire", "deadline"):
+            if stamp.get(name, [""])[0].isdigit():
+                found["until"] = int(stamp[name][0]) - 600.0
+        return found
+
+
 # --------------------------------------------------------------------------- song queue
 
 QUEUE_LIMIT = 60
 TV_GONE_AFTER = 45.0   # seconds without a poll before the TV counts as away
 NOW_GONE_AFTER = 25.0  # seconds without a report before "now playing" is dropped
-ACTIONS = {"toggle", "role", "restart", "next"}  # what a phone may ask the TV to do
+ACTIONS = {"toggle", "role", "restart", "next", "lyrics", "rewind", "forward", "keyup", "keydown", "keyreset", "intro"}  # what a phone may ask the TV to do
 PUBLIC_ITEM = ("id", "title", "requestedBy", "status", "songId", "error")
 
 
 class RoomError(Exception):
     """A request the room cannot take. The message is shown on the phone."""
+
+
+def picture_type(picture: bytes) -> str:
+    if picture[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if picture[:4] == b"RIFF" and picture[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
 
 
 def lan_address() -> str:
@@ -409,6 +609,44 @@ def media_ids(texts: list[str]) -> list[str]:
     return found
 
 
+def search_seconds(row: dict) -> int | None:
+    """A search result's length in seconds, or None when it is not known."""
+    seconds = row.get("durationSec")
+    if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds >= 0:
+        return int(seconds)
+    parts = str(row.get("durationLabel") or "").strip().split(":")
+    if len(parts) not in (2, 3) or not all(part.isdigit() for part in parts):
+        return None
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return total
+
+
+def rank_search(batches: list[list[dict]]) -> list[dict]:
+    """
+    One list from each platform's results: joined turn by turn, nothing over ten minutes (unless
+    there is nothing else), and what looks like one song before other short videos. Within each
+    group the platforms' own order is kept.
+    """
+    merged, seen = [], set()
+    for index in range(max((len(batch) for batch in batches), default=0)):
+        for batch in batches:
+            if index < len(batch) and batch[index].get("url") and batch[index]["url"] not in seen:
+                seen.add(batch[index]["url"])
+                merged.append(batch[index])
+    short = [row for row in merged if (search_seconds(row) or 0) <= SEARCH_MAX_SECONDS]
+
+    def band(row: dict) -> int:
+        seconds = search_seconds(row)
+        if not seconds:
+            return 2
+        song = SONG_SECONDS[0] <= seconds <= SONG_SECONDS[1] and not NOT_A_SONG.search(str(row.get("title") or ""))
+        return 0 if song else 1
+
+    return sorted(short or merged, key=band)
+
+
 class Room:
     """The living room's song queue, and the line between the phones and the TV.
 
@@ -422,8 +660,9 @@ class Room:
     """
 
     def __init__(self, library: Library, port: int, studio: str = STUDIO_URL, prepare: bool = True,
-                 host: str | None = None) -> None:
+                 host: str | None = None, videos: OnlineVideos | None = None) -> None:
         self.library = library
+        self.videos = videos
         self.port = port
         self.host = host
         self.studio = studio.rstrip("/")
@@ -439,8 +678,44 @@ class Room:
         self.tv_at = 0.0
         self.studio_ok = False
         self.last_started: dict | None = None
+        self.no_cover: dict[str, float] = {}  # ids Studio had no picture for, and when it said so
         if prepare:
             threading.Thread(target=self.work, daemon=True).start()
+
+    def cover(self, media_id: str) -> bytes | None:
+        """
+        The picture of a song's video page, for the TV's pile of records. Studio fetches it
+        (/api/cover); a copy is kept here, so the TV has its covers when Studio is closed.
+        """
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", media_id):
+            return None
+        kept = self.library.cache_dir / "covers" / f"{media_id}.img"
+        try:
+            return kept.read_bytes()
+        except OSError:
+            pass
+        with self.changed:
+            if time.time() - self.no_cover.get(media_id, 0.0) < COVER_RETRY:
+                return None
+        picture = self.studio_cover(media_id)
+        if not picture or len(picture) > 4 * 1024 * 1024:
+            with self.changed:
+                self.no_cover[media_id] = time.time()
+            return None
+        try:
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_bytes(picture)
+        except OSError:
+            pass
+        return picture
+
+    def studio_cover(self, media_id: str) -> bytes:
+        try:
+            request = urllib.request.Request(f"{self.studio}/api/cover?id={quote(media_id)}")
+            with urllib.request.urlopen(request, timeout=12.0) as response:
+                return response.read(4 * 1024 * 1024 + 1)
+        except (OSError, ValueError):
+            return b""
 
     def call(self, path: str, body: dict | None = None, timeout: float = 4.0):
         """One request to VocalFlow Studio's local API."""
@@ -512,6 +787,9 @@ class Room:
                     "playing": bool(body.get("playing")),
                     "role": "original" if body.get("role") == "original" else "backing",
                     "canSwap": bool(body.get("canSwap")),
+                    "lyrics": body.get("lyrics") is not False,
+                    "key": max(-6, min(6, body["key"])) if type(body.get("key")) is int else 0,
+                    "intro": body.get("intro") is True,
                     "requestedBy": started["requestedBy"] if started and started.get("songId") == song_id else "",
                 }
             if now != self.now or (stale and now):
@@ -541,6 +819,7 @@ class Room:
             if song is None:
                 raise RoomError("曲库里没有这首歌了")
             item.update(title=song["title"], status="complete", songId=song_id)
+            self.find_video(song)
         elif link:
             # Only links: a phone on the Wi-Fi must not be able to name a file on this machine.
             if len(link) > 500 or not re.match(r"https?://\S+$", link):
@@ -549,11 +828,25 @@ class Room:
         else:
             raise RoomError("没有选歌")
         with self.changed:
+            # The list holds what waits to be sung: the same song is not put on it twice. It can be
+            # asked for again once it has started, and again after a request that failed.
+            wanted = {song_id} if song_id else set(media_ids([link])) or {link}
+            for waiting in self.queue:
+                if waiting["status"] == "failed":
+                    continue
+                same = {waiting["songId"]} if waiting.get("songId") else set(media_ids([waiting["input"]])) or {waiting["input"]}
+                if wanted & same:
+                    raise RoomError("这首已经在已点里了")
             if len(self.queue) >= QUEUE_LIMIT:
                 raise RoomError("已点的歌太多了，先唱掉几首")
             self.queue.append(item)
             self.bump()
             return self.snapshot()
+
+    def find_video(self, song: dict | None) -> None:
+        """Looks the MV up while the request waits its turn, so the picture is there when it starts."""
+        if self.videos and song and song["video"] is None:
+            self.videos.want(song["id"])
 
     def find(self, item_id: str) -> dict | None:
         return next((item for item in self.queue if item["id"] == item_id), None)
@@ -587,6 +880,25 @@ class Room:
                 self.bump()
             return self.snapshot()
 
+    def move(self, item_id: str, by: int) -> dict:
+        """Moves a request one place up (-1) or down (1) the queue."""
+        with self.changed:
+            item = self.find(item_id)
+            if item is not None and by in (-1, 1):
+                at = self.queue.index(item)
+                to = at + by
+                if 0 <= to < len(self.queue):
+                    self.queue[at], self.queue[to] = self.queue[to], self.queue[at]
+                    self.bump()
+            return self.snapshot()
+
+    def shuffle(self) -> dict:
+        with self.changed:
+            if len(self.queue) > 1:
+                random.shuffle(self.queue)
+                self.bump()
+            return self.snapshot()
+
     def retry(self, item_id: str) -> dict:
         with self.changed:
             item = self.find(item_id)
@@ -595,18 +907,57 @@ class Room:
                 self.bump()
             return self.snapshot()
 
-    def search(self, query: str, platform: str) -> list[dict]:
-        """Studio's own search, with the results that are already in the library marked."""
-        path = "/api/bilibili-search" if platform == "bilibili" else "/api/youtube-search"
-        rows = self.call(path, {"query": query, "appendKaraoke": False}, timeout=45) or []
+    def search(self, query: str, page: int = 1) -> list[dict]:
+        """
+        Studio's search, with what the library already has marked. Studio asks the search sources
+        chosen in its Settings, ranks the results and gives the next ones for a later page.
+        """
+        try:
+            rows = self.call("/api/media-search", {"query": query, "page": page}, timeout=70)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            # A Studio from before that route: ask both platforms and rank here, first page only.
+            rows = self.search_both(query) if page == 1 else []
         songs = self.library.current()
         return [{
             "title": str(row.get("title") or ""),
             "url": str(row.get("url")),
             "channel": str(row.get("channel") or ""),
             "durationLabel": str(row.get("durationLabel") or ""),
+            "platform": row.get("platform") or "youtube",
             "songId": row.get("videoId") if row.get("videoId") in songs else None,
-        } for row in rows[:20] if isinstance(row, dict) and row.get("url")]
+        } for row in rows or [] if isinstance(row, dict) and row.get("url")]
+
+    def search_both(self, query: str) -> list[dict]:
+        found: dict[str, list] = {}
+        errors: list[Exception] = []
+
+        def ask(platform: str) -> None:
+            try:
+                rows = self.call(f"/api/{platform}-search", {"query": query, "appendKaraoke": False}, timeout=45)
+                found[platform] = [dict(row, platform=platform) for row in rows or [] if isinstance(row, dict)]
+            except (OSError, ValueError) as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=ask, args=(platform,), daemon=True) for platform in ("youtube", "bilibili")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if not found and errors:
+            raise errors[0]
+        return rank_search([found.get("youtube", []), found.get("bilibili", [])])[:24]
+
+    def artist(self, query: str) -> dict | None:
+        """The songs of the artist the text names, from Studio, or None: the list is an extra."""
+        try:
+            found = self.call("/api/artist-songs", {"query": query}, timeout=15)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(found, dict) or not isinstance(found.get("songs"), list):
+            return None
+        return {"artist": str(found.get("artist") or ""), "songs": [str(song) for song in found["songs"]][:200]}
 
     # -- making requested songs ---------------------------------------------------
 
@@ -690,6 +1041,7 @@ class Room:
                 item.update(status="queued", jobId=None)
             elif song_id:
                 item.update(status="complete", songId=song_id, jobId=None)
+                self.find_video(self.library.songs.get(song_id))
             else:
                 item.update(status="failed", error=failure, jobId=None)
             self.bump()
@@ -706,9 +1058,10 @@ def log(message: str) -> None:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "VocalFlowTV/0.3"
+    server_version = "VocalFlowTV/0.5"
     library: Library
     room: Room
+    videos: OnlineVideos
 
     def log_message(self, fmt: str, *args) -> None:  # one short line per request
         sys.stderr.write(f"{time.strftime('%H:%M:%S')} {self.client_address[0]} {fmt % args}\n")
@@ -756,7 +1109,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "name": "VocalFlow TV server", "library": self.library.root.name,
                                 "songs": len(self.library.current())})
             elif parts == ["api", "songs"]:
-                self.send_json({"songs": self.library.public_list()})
+                songs = self.library.public_list()
+                for song in songs:
+                    song["onlineVideo"] = not song["hasVideo"] and self.videos.offers(song["id"])
+                self.send_json({"songs": songs})
+            elif len(parts) == 4 and parts[:2] == ["api", "songs"] and parts[3] == "mv":
+                song = self.library.current().get(parts[2])
+                if not song or song["video"] is not None:
+                    self.send_json({"status": "none"})
+                else:
+                    self.send_json(self.videos.status(song["id"], self.patience(query)))
             elif len(parts) == 4 and parts[:2] == ["api", "songs"] and parts[3] == "lyrics":
                 song = self.library.current().get(parts[2])
                 if not song:
@@ -775,6 +1137,8 @@ class Handler(BaseHTTPRequestHandler):
                                                  -1 if after is None else after, self.patience(query)))
             elif parts == ["api", "search"]:
                 self.search(query)
+            elif parts == ["api", "artist"]:
+                self.send_json({"artist": self.room.artist((query.get("q") or [""])[0].strip()[:40])})
             elif len(parts) == 3 and parts[0] == "media":
                 self.serve_media(parts[1], parts[2], query)
             else:
@@ -814,10 +1178,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error_json(400, "搜什么？")
             return
         try:
-            self.send_json({"results": self.room.search(text, (query.get("platform") or ["youtube"])[0])})
+            page = min(max(int((query.get("page") or ["1"])[0]), 1), SEARCH_MAX_PAGE)
+        except ValueError:
+            page = 1
+        try:
+            self.send_json({"results": self.room.search(text, page), "page": page, "last": page >= SEARCH_MAX_PAGE})
         except urllib.error.HTTPError as error:
             log(f"search: {error.read().decode('utf-8', 'replace')[:300]}")
-            self.send_error_json(502, "这次没搜成功，再试一次或换个平台")
+            self.send_error_json(502, "这次没搜成功，再试一次")
         except (OSError, ValueError):
             self.send_error_json(503, "找新歌要先打开 Mac 上的 VocalFlow Studio")
 
@@ -852,6 +1220,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(self.room.remove(item_id, started=True))
             elif route == "api/room/top":
                 self.send_json(self.room.top(item_id))
+            elif route == "api/room/move":
+                self.send_json(self.room.move(item_id, body.get("by") if isinstance(body.get("by"), int) else 0))
+            elif route == "api/room/shuffle":
+                self.send_json(self.room.shuffle())
             elif route == "api/room/retry":
                 self.send_json(self.room.retry(item_id))
             elif route == "api/control":
@@ -871,6 +1243,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def serve_media(self, media_id: str, kind: str, query: dict) -> None:
         song = self.library.current().get(media_id)
+        if song and kind == "mv":
+            self.pass_on(media_id)
+            return
+        if song and kind == "cover":
+            picture = self.room.cover(media_id)
+            if picture is None:
+                self.send_error_json(404, "no cover")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", picture_type(picture))
+            self.send_header("Content-Length", str(len(picture)))
+            self.send_header("Cache-Control", "max-age=604800")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(picture)
+            return
         if not song or kind not in ("original", "backing", "video"):
             self.send_error_json(404, "unknown media")
             return
@@ -894,41 +1282,77 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error_json(404, "file is gone")
             return
         with handle:
-            start, end, status = 0, size - 1, 200
-            header = self.headers.get("Range")
-            match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip()) if header else None
-            if match and (match.group(1) or match.group(2)):
-                if match.group(1):
-                    start = int(match.group(1))
-                    end = min(int(match.group(2)), size - 1) if match.group(2) else size - 1
-                else:
-                    start = max(size - int(match.group(2)), 0)
-                if start > end or start >= size:
-                    self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                status = 206
-            length = end - start + 1
-            self.send_response(status)
             content_type = CONTENT_TYPES.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0]
-            self.send_header("Content-Type", content_type or "application/octet-stream")
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(length))
-            if status == 206:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.end_headers()
-            if self.command == "HEAD":
+            span = self.begin_bytes(size, content_type or "application/octet-stream")
+            if span is None or self.command == "HEAD":
                 return
-            handle.seek(start)
-            remaining = length
+            handle.seek(span[0])
+            remaining = span[1] - span[0] + 1
             while remaining > 0:
                 chunk = handle.read(min(256 * 1024, remaining))
                 if not chunk:
                     break
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
+
+
+    def begin_bytes(self, size: int, content_type: str) -> tuple[int, int] | None:
+        """Answers the Range header and sends the headers. Returns the (first, last) bytes to send."""
+        span = byte_range(self.headers.get("Range"), size)
+        if span is None:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        start, end, partial = span
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        return start, end
+
+    def pass_on(self, media_id: str) -> None:
+        """Sends the bytes of a song's online MV, fetched from the platform a short range at a time."""
+        entry = self.videos.ready(media_id)
+        if entry is None:
+            self.send_error_json(404, "no MV is ready for this song")
+            return
+        span = byte_range(self.headers.get("Range"), entry["size"])
+        source = None
+        if span is not None and self.command != "HEAD":
+            try:
+                source = open_range(entry["url"], entry["headers"], span[0], min(span[0] + MV_CHUNK - 1, span[1]))
+            except OSError as error:
+                # Most often the address has run out. The TV asks for the MV again and gets a new one.
+                log(f"mv: {media_id}: {error}")
+                self.videos.forget(media_id, entry)
+                self.send_error_json(502, "the platform did not send the MV")
+                return
+        if self.begin_bytes(entry["size"], "video/mp4") is None or source is None:
+            return
+        position, end = span[0], span[1]
+        while position <= end:
+            last = min(position + MV_CHUNK - 1, end)
+            try:
+                source = source or open_range(entry["url"], entry["headers"], position, last)
+                with source:
+                    while position <= last:
+                        block = source.read(min(128 * 1024, last - position + 1))
+                        if not block:
+                            break
+                        self.wfile.write(block)
+                        position += len(block)
+            except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as error:
+                log(f"mv: {media_id}: {error}")
+            source = None
+            if position <= last:
+                # Fewer bytes than were promised: end the connection, and the player asks again from there.
+                self.close_connection = True
+                return
 
 
 class Server(ThreadingHTTPServer):
@@ -959,6 +1383,8 @@ def main() -> int:
     parser.add_argument("--studio", default=STUDIO_URL, help="VocalFlow Studio's local web API")
     parser.add_argument("--no-prepare", action="store_true",
                         help="take requests for songs in the library only; never ask Studio to make a new one")
+    parser.add_argument("--no-online-mv", action="store_true",
+                        help="never play a song's MV from the platform it came from")
     args = parser.parse_args()
 
     root = Path(args.library).expanduser()
@@ -968,12 +1394,14 @@ def main() -> int:
     library = Library(root, Path(args.cache).expanduser())
     library.scan()
     Handler.library = library
+    Handler.videos = OnlineVideos(None if args.no_online_mv else find_ytdlp())
     Handler.room = Room(library, args.port, args.studio, prepare=not args.no_prepare,
-                        host=None if args.bind in ("0.0.0.0", "::") else args.bind)
+                        host=None if args.bind in ("0.0.0.0", "::") else args.bind, videos=Handler.videos)
     server = Server((args.bind, args.port), Handler)
     bonjour = None if args.no_bonjour else advertise(args.port)
     print(f"VocalFlow TV server: {len(library.songs)} songs from {root}", file=sys.stderr)
-    print(f"Listening on http://{args.bind}:{args.port} (ffprobe: {bool(FFPROBE)}, ffmpeg: {bool(FFMPEG)})", file=sys.stderr)
+    print(f"Listening on http://{args.bind}:{args.port} (ffprobe: {bool(FFPROBE)}, ffmpeg: {bool(FFMPEG)}, "
+          f"online MVs: {Handler.videos.enabled})", file=sys.stderr)
     print(f"Phones ask for songs at {Handler.room.status()['remoteUrl']}", file=sys.stderr)
     try:
         server.serve_forever()

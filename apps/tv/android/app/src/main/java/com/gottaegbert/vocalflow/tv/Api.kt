@@ -12,6 +12,8 @@ class Song(
     val hasOriginal: Boolean,
     val hasBacking: Boolean,
     val hasVideo: Boolean,
+    /** No video in the package, but the server can play the MV from where the song came from. */
+    val onlineVideo: Boolean,
     val videoCodec: String?,
     val hasLyrics: Boolean,
     val wordTimed: Boolean,
@@ -112,7 +114,10 @@ object Api {
     fun played(base: String, itemId: String) = post("$base/api/room/played", JSONObject().put("itemId", itemId))
 
     /** Tells the server what is on, for the phones to show. A null [songId] means nothing is. */
-    fun report(base: String, songId: String?, title: String = "", playing: Boolean = false, original: Boolean = false, canSwap: Boolean = false) =
+    fun report(
+        base: String, songId: String?, title: String = "", playing: Boolean = false, original: Boolean = false,
+        canSwap: Boolean = false, lyrics: Boolean = true, key: Int = 0, intro: Boolean = false,
+    ) =
         post(
             "$base/api/tv/state",
             if (songId == null) JSONObject() else JSONObject()
@@ -120,8 +125,27 @@ object Api {
                 .put("title", title)
                 .put("playing", playing)
                 .put("role", if (original) "original" else "backing")
-                .put("canSwap", canSwap),
+                .put("canSwap", canSwap)
+                .put("lyrics", lyrics)
+                .put("key", key)
+                .put("intro", intro),
         )
+
+    /**
+     * The address of a song's online MV, or null when it has none. The server may need some seconds
+     * to find it, so this waits, up to about a minute.
+     */
+    fun mv(base: String, songId: String): String? {
+        repeat(3) {
+            val o = JSONObject(get("$base/api/songs/$songId/mv?wait=20", 30_000))
+            when (o.optString("status")) {
+                "ready" -> return base + o.getString("url")
+                "pending" -> Unit
+                else -> return null
+            }
+        }
+        return null
+    }
 
     fun alive(base: String): Boolean = try {
         JSONObject(get("$base/api/health", 2500)).optBoolean("ok")
@@ -140,6 +164,7 @@ object Api {
                 hasOriginal = o.optBoolean("hasOriginal"),
                 hasBacking = o.optBoolean("hasBacking"),
                 hasVideo = o.optBoolean("hasVideo"),
+                onlineVideo = o.optBoolean("onlineVideo"),
                 videoCodec = if (o.isNull("videoCodec")) null else o.getString("videoCodec"),
                 hasLyrics = o.optBoolean("hasLyrics"),
                 wordTimed = o.optBoolean("wordTimed"),

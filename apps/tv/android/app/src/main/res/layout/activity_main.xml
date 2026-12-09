@@ -74,6 +74,13 @@
             android:paddingBottom="16dp"
             android:visibility="gone" />
 
+        <com.gottaegbert.vocalflow.tv.PileView
+            android:id="@+id/pile"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/pile_label"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/loading"
             android:layout_width="wrap_content"

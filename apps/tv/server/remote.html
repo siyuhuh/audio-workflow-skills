@@ -22,7 +22,8 @@
   header b { font-size: 22px; line-height: 1.1; }
   header i { font-style: normal; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--accent); padding-bottom: 3px; }
   header input { margin-left: auto; width: 8.5em; text-align: right; }
-  h2 { margin: 22px 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .12em; color: var(--sage); }
+  h2 { display: flex; align-items: center; min-height: 32px; margin: 18px 0 4px; font-size: 12px; font-weight: 700; letter-spacing: .12em; color: var(--sage); }
+  h2 button { margin-left: auto; min-height: 32px; font-size: 13px; font-weight: 400; letter-spacing: 0; }
   input {
     font: inherit; color: var(--text); background: transparent; border: 0; border-bottom: 1px solid var(--rule);
     border-radius: 0; padding: 8px 2px; min-width: 0; outline: none;
@@ -38,6 +39,7 @@
   button.main:active { opacity: .8; }
   button.quiet { border-color: transparent; color: var(--dim); padding: 0 8px; }
   button:disabled { opacity: .35; }
+  button.more { flex: none; width: 40px; padding: 0; font-size: 20px; line-height: 1; color: var(--sage); }
   ul { list-style: none; margin: 0; padding: 0; }
   li { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--rule); }
   li > div { flex: 1; min-width: 0; }
@@ -52,16 +54,23 @@
     font-size: 18px; font-weight: 700; white-space: normal;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
   }
-  #now .keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-  #now .keys button { flex: 1; }
+  #now .keys { display: flex; gap: 8px; margin-top: 12px; }
+  #now .keys button { flex: 1; min-width: 0; padding: 0; }
+  #now .keys button.more { flex: none; }
+  #shade { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); }
+  #sheet {
+    position: fixed; left: 0; right: 0; bottom: 0; max-width: 560px; margin: 0 auto; background: var(--ink-raised);
+    border-top: 1px solid var(--rule); padding: 16px 16px calc(12px + env(safe-area-inset-bottom));
+  }
+  #sheet .sub { margin-bottom: 8px; }
+  #sheet button { display: block; width: 100%; min-height: 50px; font-size: 16px; text-align: left; border: 0; border-top: 1px solid var(--rule); padding: 0 2px; }
+  #sheet button.bad { color: var(--needle); }
+  #sheet button.close { text-align: center; color: var(--dim); }
   .tabs { display: flex; margin-top: 24px; border-bottom: 1px solid var(--rule); }
   .tabs button { flex: 1; border: 0; border-bottom: 2px solid transparent; color: var(--dim); min-height: 44px; font-size: 15px; }
   .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
   form { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
   form input { flex: 1; }
-  .platforms { display: flex; gap: 16px; margin-top: 10px; font-size: 13px; color: var(--dim); }
-  .platforms label { display: flex; align-items: center; gap: 6px; min-height: 32px; }
-  .platforms input { accent-color: var(--accent); }
   #toast {
     position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
     max-width: 86vw; padding: 10px 16px; background: var(--text); color: var(--ink); font-size: 14px;
@@ -69,6 +78,11 @@
   }
   #toast.on { opacity: 1; }
   #offline { display: none; margin-top: 12px; padding: 8px 12px; font-size: 13px; color: var(--ink); background: var(--sage); }
+  #artist { padding: 6px 0 10px; border-bottom: 1px solid var(--rule); }
+  #artistSongs { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
+  #artistSongs button { min-height: 34px; padding: 0 10px; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  #artistSongs button.on { border-color: var(--sage); color: var(--sage); }
+  #moreButton { display: block; width: 100%; margin-top: 10px; border-color: transparent; color: var(--sage); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -87,11 +101,12 @@
     <button id="role"></button>
     <button id="restart">重唱</button>
     <button id="next" class="main">切歌</button>
+    <button id="nowMore" class="more" aria-label="更多">⋯</button>
   </div>
   <div class="keys" id="startKeys" hidden><button id="start" class="main">开始唱</button></div>
 </section>
 
-<h2 id="queueTitle">已点</h2>
+<h2><span id="queueTitle">已点</span><button id="shuffle" class="quiet" hidden>打乱顺序</button></h2>
 <ul id="queue"></ul>
 <div class="note" id="queueEmpty">还没有人点歌。</div>
 
@@ -112,12 +127,14 @@
     <input id="query" type="search" placeholder="歌名、歌手" maxlength="80" autocomplete="off" enterkeyhint="search">
     <button class="main" id="searchButton">搜索</button>
   </form>
-  <div class="platforms">
-    <label><input type="radio" name="platform" value="youtube" checked>YouTube</label>
-    <label><input type="radio" name="platform" value="bilibili">哔哩哔哩</label>
+  <div class="note" id="searchRule">歌曲优先，不显示超过 10 分钟的视频。输入歌手的名字，会先列出这位歌手的歌。</div>
+  <div id="artist" hidden>
+    <div class="sub" id="artistLabel"></div>
+    <div id="artistSongs"></div>
   </div>
   <div class="note" id="searchNote" hidden></div>
   <ul id="results"></ul>
+  <button id="moreButton" type="button" hidden></button>
   <h2>或者贴一个视频链接</h2>
   <form id="linkForm">
     <input id="link" type="url" placeholder="https://" maxlength="500" autocomplete="off" enterkeyhint="send">
@@ -126,6 +143,8 @@
   <div class="note">新歌要在 Mac 上下载并分离人声，一首大约一两分钟，好了会自动排进来。</div>
 </section>
 
+<div id="shade" hidden></div>
+<div id="sheet" hidden></div>
 <div id="toast"></div>
 
 <script>
@@ -196,7 +215,7 @@
     $("startKeys").hidden = !!now || !ready || !room.tv;
     if (now) {
       $("nowLabel").textContent = "正在唱" + (now.requestedBy ? "　·　" + now.requestedBy + " 点的" : "") +
-        "　·　" + (now.role === "original" ? "原唱" : "伴奏") + (now.playing ? "" : "　·　已暂停");
+        "　·　" + (now.role === "original" ? "原唱" : "伴奏") + (now.key ? "　·　" + (now.key > 0 ? "+" : "") + now.key + " 调" : "") + (now.playing ? "" : "　·　已暂停");
       $("nowTitle").textContent = now.title;
       $("toggle").textContent = now.playing ? "暂停" : "继续";
       $("role").textContent = now.role === "original" ? "换伴奏" : "换原唱";
@@ -218,22 +237,89 @@
         const retry = el("button", "", "重试");
         retry.onclick = () => press(retry, async () => show(await call("/api/room/retry", { itemId: item.id })));
         row.append(retry);
-      } else if (index > 0) {
-        const top = el("button", "", "置顶");
-        top.onclick = () => press(top, async () => show(await call("/api/room/top", { itemId: item.id })));
-        row.append(top);
       }
-      const remove = el("button", "quiet", "删除");
-      remove.onclick = () => press(remove, async () => show(await call("/api/room/remove", { itemId: item.id })));
-      row.append(remove);
+      const more = el("button", "more", "⋯");
+      more.setAttribute("aria-label", "更多");
+      more.onclick = () => openSheet({ itemId: item.id });
+      row.append(more);
       return row;
     }));
     $("queueTitle").textContent = room.queue.length ? "已点　" + room.queue.length : "已点";
+    $("shuffle").hidden = room.queue.length < 3;
+    if (sheet) drawSheet();
     $("queueEmpty").hidden = room.queue.length > 0;
     $("studioNote").hidden = room.studio;
     // A request the Mac has just finished is a new song in the library.
     if (room.queue.some((item) => item.songId && !songs.some((song) => song.id === item.songId))) loadSongs();
   }
+
+  // ---- the sheet behind each "⋯": what to do with one request, or with the song on screen
+
+  let sheet = null;
+
+  function openSheet(what) {
+    sheet = what;
+    drawSheet();
+  }
+
+  function closeSheet() {
+    sheet = null;
+    $("sheet").hidden = true;
+    $("shade").hidden = true;
+  }
+
+  /** One line of the sheet. It stays open after [stay] actions, which people press several times. */
+  function choice(text, work, stay, tone) {
+    const button = el("button", tone || "", text);
+    button.onclick = () => press(button, async () => {
+      await work();
+      if (!stay) closeSheet();
+    });
+    return button;
+  }
+
+  function drawSheet() {
+    const rows = [];
+    if (sheet.itemId) {
+      const index = room.queue.findIndex((item) => item.id === sheet.itemId);
+      const item = room.queue[index];
+      if (!item) return closeSheet();
+      const edit = (path, body) => async () => show(await call(path, { itemId: item.id, ...body }));
+      rows.push(el("div", "title", item.title), el("div", "sub", "第 " + (index + 1) + " 首　·　" + stateOf(item)[0]));
+      if (item.songId && room.tv) rows.push(choice(room.nowPlaying ? "现在就唱（切掉正在唱的）" : "现在就唱", async () => {
+        show(await call("/api/room/top", { itemId: item.id }));
+        await call("/api/control", { action: "next" });
+      }));
+      if (index > 0) rows.push(choice("下一首唱（置顶）", edit("/api/room/top")), choice("往前一位", edit("/api/room/move", { by: -1 }), true));
+      if (index < room.queue.length - 1) rows.push(choice("往后一位", edit("/api/room/move", { by: 1 }), true));
+      if (item.status === "failed") rows.push(choice("重试", edit("/api/room/retry")));
+      rows.push(choice("删除", edit("/api/room/remove"), false, "bad"));
+    } else {
+      const now = room.nowPlaying;
+      if (!now) return closeSheet();
+      const send = (action) => () => call("/api/control", { action });
+      rows.push(el("div", "title", now.title), el("div", "sub", "正在唱"));
+      if (now.intro) rows.push(choice("跳过前奏／间奏", send("intro")));
+      const key = now.key || 0;
+      rows.push(el("div", "sub", "调　·　" + (key ? (key > 0 ? "+" : "") + key + "（一格半个音）" : "原调")));
+      if (key > -6) rows.push(choice("降调", send("keydown"), true));
+      if (key < 6) rows.push(choice("升调", send("keyup"), true));
+      if (key) rows.push(choice("回到原调", send("keyreset"), true));
+      rows.push(choice("快退 10 秒", send("rewind"), true), choice("快进 10 秒", send("forward"), true));
+      rows.push(choice(now.lyrics === false ? "显示歌词" : "隐藏歌词（MV 自带字幕时）", send("lyrics"), true));
+    }
+    rows.push(choice("关闭", async () => {}, false, "close"));
+    $("sheet").replaceChildren(...rows);
+    $("sheet").hidden = false;
+    $("shade").hidden = false;
+  }
+
+  $("shade").onclick = closeSheet;
+  $("nowMore").onclick = () => openSheet({ now: true });
+  $("shuffle").onclick = () => press($("shuffle"), async () => {
+    show(await call("/api/room/shuffle", {}));
+    toast("顺序打乱了");
+  });
 
   $("toggle").onclick = () => act($("toggle"), "toggle");
   $("role").onclick = () => act($("role"), "role");
@@ -280,35 +366,99 @@
 
   // ---- new songs
 
+  // What the list on screen answers, so "more" asks for the same search again.
+  let results = [], lastQuery = "", lastPage = 1, noMore = false, searchSeq = 0;
+  // { artist, songs } when the search text is an artist's name.
+  let artist = null;
+  const ARTIST_SHOWN = 18;
+
+  function drawMore() {
+    const more = $("moreButton");
+    more.hidden = !results.length;
+    more.disabled = noMore;
+    more.textContent = noMore ? "没有更多了" : "更多结果";
+  }
+
+  function drawResults() {
+    $("results").replaceChildren(...results.map((result) => {
+      const row = el("li");
+      const body = el("div");
+      const sub = [result.songId ? "曲库里有，马上能唱" : "", result.platform === "bilibili" ? "哔哩哔哩" : "YouTube", result.channel, result.durationLabel].filter(Boolean).join("　·　");
+      body.append(el("div", "title", result.title), el("div", "sub" + (result.songId ? " ready" : ""), sub));
+      const add = el("button", "main", "点歌");
+      add.onclick = () => request(add, result.songId ? { songId: result.songId } : { input: result.url, title: result.title }, result.title);
+      row.append(body, add);
+      return row;
+    }));
+    drawMore();
+  }
+
+  function drawArtist() {
+    $("artist").hidden = !artist;
+    if (!artist) return;
+    $("artistLabel").textContent = artist.artist + " 的歌";
+    const keys = (artist.open ? artist.songs : artist.songs.slice(0, ARTIST_SHOWN)).map((song) => {
+      const wanted = artist.artist + " " + song;
+      const key = el("button", lastQuery === wanted ? "on" : "", song);
+      key.onclick = () => { $("query").value = wanted; runSearch(wanted, true); };
+      return key;
+    });
+    if (artist.songs.length > ARTIST_SHOWN) {
+      const all = el("button", "quiet", artist.open ? "收起" : "全部 " + artist.songs.length + " 首");
+      all.onclick = () => { artist.open = !artist.open; drawArtist(); };
+      keys.push(all);
+    }
+    $("artistSongs").replaceChildren(...keys);
+  }
+
+  /** The video search. With an artist's name the artist's songs come up as well; the videos do not wait for them. */
+  function runSearch(query, keepArtist) {
+    const seq = ++searchSeq;
+    const note = $("searchNote");
+    results = [];
+    lastQuery = query;
+    lastPage = 1;
+    noMore = false;
+    note.hidden = false;
+    note.textContent = "正在搜…";
+    drawResults();
+    if (!keepArtist) {
+      artist = null;
+      call("/api/artist?q=" + encodeURIComponent(query))
+        .then((found) => { if (seq === searchSeq) { artist = found.artist || null; drawArtist(); } })
+        .catch(() => { /* the list is an extra */ });
+    }
+    drawArtist();
+    call("/api/search?q=" + encodeURIComponent(query)).then((found) => {
+      if (seq !== searchSeq) return;
+      results = found.results || [];
+      note.hidden = results.length > 0;
+      note.textContent = "没搜到，换个说法试试。";
+      drawResults();
+    }).catch((error) => { if (seq === searchSeq) note.textContent = error.message; });
+  }
+
   $("searchForm").onsubmit = (event) => {
     event.preventDefault();
     const query = $("query").value.trim();
     if (!query) return;
     $("query").blur();
-    const platform = document.querySelector('input[name="platform"]:checked').value;
-    const note = $("searchNote");
-    note.hidden = false;
-    note.textContent = "正在搜…";
-    $("results").replaceChildren();
-    press($("searchButton"), async () => {
-      try {
-        const rows = (await call("/api/search?platform=" + platform + "&q=" + encodeURIComponent(query))).results || [];
-        note.hidden = rows.length > 0;
-        note.textContent = "没搜到，换个说法试试。";
-        $("results").replaceChildren(...rows.map((result) => {
-          const row = el("li");
-          const body = el("div");
-          const sub = [result.songId ? "曲库里有，马上能唱" : "", result.channel, result.durationLabel].filter(Boolean).join("　·　");
-          body.append(el("div", "title", result.title), el("div", "sub" + (result.songId ? " ready" : ""), sub));
-          const add = el("button", "main", "点歌");
-          add.onclick = () => request(add, result.songId ? { songId: result.songId } : { input: result.url, title: result.title }, result.title);
-          row.append(body, add);
-          return row;
-        }));
-      } catch (error) {
-        note.textContent = error.message;
-      }
-    });
+    runSearch(query, false);
+  };
+
+  $("moreButton").onclick = () => {
+    const seq = searchSeq;
+    press($("moreButton"), async () => {
+      const found = await call("/api/search?q=" + encodeURIComponent(lastQuery) + "&page=" + (lastPage + 1));
+      if (seq !== searchSeq) return;
+      const have = new Set(results.map((row) => row.url));
+      const fresh = (found.results || []).filter((row) => !have.has(row.url));
+      lastPage += 1;
+      // A page with nothing new is the end of what the sites have for this search.
+      noMore = !fresh.length || Boolean(found.last);
+      results = results.concat(fresh);
+      drawResults();
+    }).then(drawMore);
   };
 
   $("linkForm").onsubmit = (event) => {

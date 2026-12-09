@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
 import android.view.KeyEvent
@@ -19,12 +20,17 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -32,10 +38,15 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.ui.PlayerView
 import java.util.concurrent.Executors
+import kotlin.concurrent.thread
+import kotlin.math.pow
 
 /**
- * The stage. One player runs the MV, the backing track and the original as a single timeline, so
- * switching between original and backing keeps the position and the lyrics stay with the sound.
+ * The stage. One player runs the backing track, the original and a video saved with the song as a
+ * single timeline, so switching between original and backing keeps the position and the lyrics stay
+ * with the sound. An MV played from the platform runs in a second, silent player that follows the
+ * first: the song starts at once and never waits for the picture. Until a picture shows, and for
+ * songs without one, the screen is the [StageView].
  * When the song ends, the next ready request from the queue follows it. Phones see what is on and
  * can pause, swap the track, start the song again or skip it.
  */
@@ -44,6 +55,8 @@ class PlayerActivity : BaseActivity() {
     private enum class Role { BACKING, ORIGINAL }
 
     private lateinit var player: ExoPlayer
+    private lateinit var playerView: PlayerView
+    private lateinit var stage: StageView
     private lateinit var lyricView: LyricView
     private lateinit var progress: ProgressStrip
     private lateinit var clockView: TextView
@@ -53,6 +66,13 @@ class PlayerActivity : BaseActivity() {
     private lateinit var message: TextView
     private lateinit var scan: View
     private lateinit var scanCode: ImageView
+    private lateinit var micPanel: MicPanel
+    private lateinit var menu: StageMenu
+    private lateinit var stageLayer: View
+    private lateinit var stageShader: ShaderView
+
+    /** 0 is the barcode tuner; the rest are [ShaderView.STYLES], one further on. */
+    private var stageStyle = 0
 
     private val io = Executors.newSingleThreadExecutor()
     private val reports = Executors.newSingleThreadExecutor()
@@ -62,6 +82,16 @@ class PlayerActivity : BaseActivity() {
     private val endIntro = Runnable {
         intro = false
         showScan()
+        handler.postDelayed(scanTurn, SCAN_AWAY_MS)
+    }
+
+    /** During a song the code to scan comes and goes, so nobody has to pause to ask for the next one. */
+    private val scanTurn = object : Runnable {
+        override fun run() {
+            scanUp = !scanUp
+            showScan()
+            handler.postDelayed(this, if (scanUp) SCAN_UP_MS else SCAN_AWAY_MS)
+        }
     }
     private val prefs by lazy { getSharedPreferences("player", Context.MODE_PRIVATE) }
 
@@ -82,9 +112,41 @@ class PlayerActivity : BaseActivity() {
     private var leaving = false
     private var retried = false
     private var intro = false
+    private var scanUp = false
+    private var scanMode = SCAN_TURNS
+    private var lyricSize = 1
+
+    /** Semitones above the key the song was recorded in, remembered for each song. */
+    private var keyShift = 0
+
+    /** Whether the phones have been told that the intro can be skipped. */
+    private var skipOffered = false
+
+    /** The stage is kept up although there is a picture. */
+    private var stageOnly = false
+    private var pictureOn = false
     private var showing = false
     private var scanUrl: String? = null
     private var watcher: RoomWatcher? = null
+
+    private val spectrum = Spectrum()
+    private val levels = FloatArray(Spectrum.BANDS)
+    private var spectrumEpoch = -1
+    private var spectrumStartUs = 0L
+    private var unheard = 0
+
+    /** The silent player of an online MV, once its address is known. */
+    private var picture: ExoPlayer? = null
+    private var pictureSeen = false
+    private var pictureRetried = false
+    private var pictureLeadMs = PICTURE_LEAD_MS
+    private var pictureSoughtAt = 0L
+    private var pictureLoggedAt = 0L
+    private var pictureLoading = false
+
+    /** A picture is expected and has not shown yet. */
+    private var awaitingPicture = false
+    private var needsCopy = false
 
     /** Requests already known to be ready, so each is announced once; null until first read. */
     private var announced: MutableSet<String>? = null
@@ -108,6 +170,10 @@ class PlayerActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_player)
+        playerView = findViewById(R.id.playerView)
+        stage = findViewById(R.id.stage)
+        stageLayer = findViewById(R.id.stageLayer)
+        stageShader = findViewById(R.id.stageShader)
         lyricView = findViewById(R.id.lyrics)
         progress = findViewById(R.id.progress)
         clockView = findViewById(R.id.clock)
@@ -117,6 +183,11 @@ class PlayerActivity : BaseActivity() {
         message = findViewById(R.id.message)
         scan = findViewById(R.id.scan)
         scanCode = findViewById(R.id.scanCode)
+        micPanel = MicPanel(
+            this, findViewById(R.id.micPanel), ::routeSound,
+            pause = { player.isPlaying.also { player.pause() } },
+            resume = { player.play() },
+        )
 
         base = intent.getStringExtra(EXTRA_BASE) ?: return finish()
         val id = intent.getStringExtra(EXTRA_ID) ?: return finish()
@@ -124,22 +195,30 @@ class PlayerActivity : BaseActivity() {
         songId = id
         songTitle = title
         val hasVideo = intent.getBooleanExtra(EXTRA_HAS_VIDEO, false)
+        val onlineVideo = !hasVideo && intent.getBooleanExtra(EXTRA_ONLINE_VIDEO, false)
         val hasBacking = intent.getBooleanExtra(EXTRA_HAS_BACKING, false)
         val hasOriginal = intent.getBooleanExtra(EXTRA_HAS_ORIGINAL, false)
         val videoCodec = intent.getStringExtra(EXTRA_VIDEO_CODEC)
         fallbackDurationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0)
         lyricOffsetMs = prefs.getLong(KEY_OFFSET, 0)
+        scanMode = prefs.getInt(KEY_SCAN, SCAN_TURNS)
+        lyricSize = prefs.getInt(KEY_LYRIC_SIZE, 1).coerceIn(0, LYRIC_SIZES.size - 1)
+        lyricView.scale = LYRIC_SIZES[lyricSize]
+        lyricView.colour = prefs.getInt(KEY_LYRIC_COLOUR, 0)
+        lyricView.look = prefs.getInt(KEY_LYRIC_LOOK, LyricView.OUTLINE).coerceIn(0, LyricView.LOOK_NAMES.size - 1)
+        stageOnly = prefs.getBoolean(KEY_STAGE_ONLY, false)
+        stageStyle = prefs.getInt(KEY_STAGE_STYLE, 0).coerceIn(0, ShaderView.STYLES.size)
+        dressStage()
+        // Remembered song by song: it is for the MVs that carry their own subtitles.
+        lyricView.shown = !prefs.getBoolean(KEY_LYRICS_OFF + id, false)
+        keyShift = prefs.getInt(KEY_SHIFT + id, 0).coerceIn(-KEY_RANGE, KEY_RANGE)
+        menu = StageMenu(this, findViewById(R.id.menuPanel), menuRows())
 
         findViewById<TextView>(R.id.title).text = title
-        if (!hasVideo) {
-            findViewById<TextView>(R.id.stageTitle).apply {
-                text = title
-                visibility = View.VISIBLE
-            }
-        }
-
-        val needsCopy = hasVideo && !canDecode(videoCodec)
-        if (needsCopy) message.setText(R.string.preparing_video)
+        stage.title = title
+        needsCopy = hasVideo && !canDecode(videoCodec)
+        awaitingPicture = hasVideo || onlineVideo
+        showStage()
 
         // The H.264 copy is made on first request, so the first read of a video can take a while.
         val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(8_000).setReadTimeoutMs(240_000)
@@ -162,17 +241,29 @@ class PlayerActivity : BaseActivity() {
         role = if (hasBacking) Role.BACKING else Role.ORIGINAL
         showRole()
 
-        player = ExoPlayer.Builder(this).build()
+        // A copy of the sound on its way out drives the stage's display.
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(TeeAudioProcessor(SpectrumTap(spectrum))))
+                    .build()
+        }
+        player = ExoPlayer.Builder(this, renderers).build()
+        applyKey()
         player.setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
             /* handleAudioFocus= */ true,
         )
-        findViewById<PlayerView>(R.id.playerView).player = player
+        if (hasVideo) playerView.player = player
+        routeSound()
         player.addListener(listener)
         player.setMediaSource(MergingMediaSource(true, false, *sources.toTypedArray()))
         // Held until the right audio track is chosen, so the MV's own sound is never heard first.
         player.playWhenReady = false
         player.prepare()
+        if (onlineVideo) findPicture()
 
         io.execute {
             val lines = runCatching { Api.lyrics(base, id) }.getOrDefault(emptyList())
@@ -185,17 +276,24 @@ class PlayerActivity : BaseActivity() {
         Choreographer.getInstance().postFrameCallback(frame)
         if (base.isEmpty()) return
         showing = true
+        Mic.attach(this)
         watcher = RoomWatcher(base, ::onRoom, ::onCommand).also { it.start() }
         handler.post(heartbeat)
     }
 
     override fun onStop() {
+        if (showing) {
+            menu.hide()
+            micPanel.hide()
+            Mic.detach()
+        }
         showing = false
         Choreographer.getInstance().removeFrameCallback(frame)
         handler.removeCallbacks(heartbeat)
         watcher?.stop()
         watcher = null
         if (::player.isInitialized) player.pause()
+        picture?.pause()
         super.onStop()
     }
 
@@ -204,6 +302,8 @@ class PlayerActivity : BaseActivity() {
         io.shutdownNow()
         reports.shutdown()
         if (::player.isInitialized) player.release()
+        picture?.release()
+        picture = null
         super.onDestroy()
     }
 
@@ -213,7 +313,7 @@ class PlayerActivity : BaseActivity() {
             selectAudio()
             if (!started) {
                 started = true
-                message.visibility = View.GONE
+                showStage()
                 player.playWhenReady = true
                 hint.visibility = View.VISIBLE
                 handler.postDelayed(hideHint, 7000)
@@ -233,6 +333,8 @@ class PlayerActivity : BaseActivity() {
             report()
         }
 
+        override fun onRenderedFirstFrame() = pictureShown()
+
         override fun onPlayerError(error: PlaybackException) {
             Log.w(TAG, "player error ${error.errorCodeName}", error)
             // A decoder that trips once usually works on a second start, so try again before giving up.
@@ -244,11 +346,331 @@ class PlayerActivity : BaseActivity() {
                 return
             }
             failed = true
+            awaitingPicture = false
+            showStage()
             message.text = "播放出错：${error.errorCodeName}\n按返回键回到歌单"
             message.visibility = View.VISIBLE
             showScan()
             report()
         }
+    }
+
+    /** Sends the song out of the output picked in the microphone panel, so it and the reverb come out together. */
+    private fun routeSound() {
+        if (::player.isInitialized) player.setPreferredAudioDevice(Mic.chosenOutput(this))
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (requestCode != MicPanel.PERMISSION_REQUEST) return
+        Mic.apply()
+        if (micPanel.open) micPanel.render()
+    }
+
+    /** What the stage says while something is on the way: the song itself, then its picture. */
+    private fun showStage() {
+        stage.searching = !failed && (!started || awaitingPicture)
+        stage.label = when {
+            failed -> null
+            needsCopy && awaitingPicture -> getString(R.string.preparing_video)
+            !started -> getString(R.string.preparing)
+            awaitingPicture -> getString(R.string.mv_loading)
+            else -> null
+        }
+    }
+
+    /** Asks the server for the song's online MV. The song goes on meanwhile. */
+    private fun findPicture() {
+        val id = songId
+        thread(isDaemon = true) {
+            val url = runCatching { Api.mv(base, id) }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || failed) return@runOnUiThread
+                if (url == null) {
+                    Log.i(TAG, "no online MV for $id")
+                    awaitingPicture = false
+                    showStage()
+                } else {
+                    startPicture(url)
+                }
+            }
+        }
+    }
+
+    private fun startPicture(url: String) {
+        val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(8_000).setReadTimeoutMs(20_000)
+        val silent = ExoPlayer.Builder(this).build()
+        silent.volume = 0f
+        silent.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                pictureSeen = true
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w(TAG, "MV error ${error.errorCodeName}", error)
+                pictureLost()
+            }
+        })
+        silent.setMediaSource(ProgressiveMediaSource.Factory(http).createMediaSource(MediaItem.fromUri(url)))
+        playerView.player = silent
+        silent.seekTo(player.currentPosition + if (player.isPlaying) pictureLeadMs else 0)
+        silent.playWhenReady = false
+        silent.prepare()
+        pictureSoughtAt = SystemClock.uptimeMillis()
+        pictureLoading = true
+        picture = silent
+    }
+
+    /** A picture is on the screen and in step: the stage gives way to it. */
+    private fun pictureShown() {
+        if (!awaitingPicture) return
+        awaitingPicture = false
+        pictureOn = true
+        showStage()
+        coverPicture()
+    }
+
+    /** Puts the stage over the picture or takes it away, as [stageOnly] and [pictureOn] say. */
+    private fun coverPicture() {
+        stageLayer.animate().cancel()
+        if (pictureOn && !stageOnly) {
+            stageLayer.animate().alpha(0f).setDuration(700).withEndAction { stageLayer.visibility = View.INVISIBLE }
+        } else {
+            stageLayer.visibility = View.VISIBLE
+            stageLayer.animate().alpha(1f).setDuration(400)
+        }
+    }
+
+    /** Shows the stage in the style chosen: the barcode tuner, or a shader with the song's name over it. */
+    private fun dressStage() {
+        val shader = ShaderView.STYLES.getOrNull(stageStyle - 1)
+        stageShader.style = shader
+        stageShader.visibility = if (shader == null) View.GONE else View.VISIBLE
+        stage.bare = shader != null
+        stage.invalidate()
+    }
+
+    /** What the menu's picture row shows: -1 for the MV, otherwise the stage style. */
+    private fun pictureChoice(): Int = if (pictureOn && !stageOnly) -1 else stageStyle
+
+    private fun choosePicture(step: Int) {
+        val choices = (if (pictureOn) listOf(-1) else emptyList()) + (0..ShaderView.STYLES.size).toList()
+        val at = choices.indexOf(pictureChoice()).coerceAtLeast(0)
+        val choice = choices[(at + (if (step == 0) 1 else step) + choices.size) % choices.size]
+        val edit = prefs.edit()
+        if (choice >= 0) {
+            stageStyle = choice
+            edit.putInt(KEY_STAGE_STYLE, stageStyle)
+        }
+        // Without an MV there is nothing to turn away from, so the wish to see MVs is left as it was.
+        if (pictureOn) {
+            stageOnly = choice >= 0
+            edit.putBoolean(KEY_STAGE_ONLY, stageOnly)
+        }
+        edit.apply()
+        dressStage()
+        coverPicture()
+    }
+
+    private fun restart() {
+        if (!started) return
+        player.seekTo(0)
+        player.play()
+        showHud(getString(R.string.restarted))
+    }
+
+    /** Moves the key by [step] semitones; 0 goes back to the key of the recording. */
+    private fun changeKey(step: Int) {
+        val next = if (step == 0) 0 else (keyShift + step).coerceIn(-KEY_RANGE, KEY_RANGE)
+        if (next != keyShift) {
+            keyShift = next
+            prefs.edit().apply { if (next == 0) remove(KEY_SHIFT + songId) else putInt(KEY_SHIFT + songId, next) }.apply()
+            applyKey()
+            report()
+        }
+        showHud(keyName())
+    }
+
+    /** The player changes the pitch and keeps the tempo, so the lyrics and the MV stay where they are. */
+    private fun applyKey() {
+        player.playbackParameters = PlaybackParameters(1f, 2.0.pow(keyShift / 12.0).toFloat())
+    }
+
+    private fun keyName(): String = if (keyShift == 0) "原调" else "%+d".format(keyShift)
+
+    /**
+     * Where skipping a stretch without singing lands: a few seconds before the next line, in time
+     * for its countdown. Null while a line is sung, when the stretch is short, or when it is nearly
+     * over. This covers the intro and the breaks alike: lyrics often open with a stray line (a
+     * credit, a misheard sound) long before the singing, so "the first line" is no use as a rule.
+     */
+    private fun skipTarget(position: Long): Long? {
+        val lines = lyricView.lines
+        val at = position - lyricOffsetMs
+        val next = lines.indexOfFirst { it.startMs > at }
+        if (next < 0) return null
+        val quietFrom = if (next > 0) lines[next - 1].endMs else 0L
+        val target = lines[next].startMs - SKIP_LEAD_MS
+        val worth = at >= quietFrom && lines[next].startMs - quietFrom >= SKIP_MIN_QUIET_MS && at < target - SKIP_WORTH_MS
+        return if (worth) target + lyricOffsetMs else null
+    }
+
+    private fun skipIntro() {
+        if (!started) return
+        val target = skipTarget(player.currentPosition)
+        if (target == null) {
+            showHud("现在没有可跳过的前奏或间奏")
+            return
+        }
+        player.seekTo(target)
+        player.play()
+        showHud("已跳到下一句前")
+    }
+
+    private fun toggleLyrics() {
+        lyricView.shown = !lyricView.shown
+        prefs.edit().putBoolean(KEY_LYRICS_OFF + songId, !lyricView.shown).apply()
+        showHud(getString(if (lyricView.shown) R.string.lyrics_on else R.string.lyrics_off))
+        report()
+    }
+
+    private fun menuRows(): List<StageMenu.Row> = listOf(
+        StageMenu.Row("声轨", value = { getString(if (role == Role.BACKING) R.string.role_backing else R.string.role_original) }) {
+            toggleRole()
+        },
+        StageMenu.Row("升降调", "一格是半个音，每首歌分别记住。按确认回到原调。", { "◀　${keyName()}　▶" }) { step -> changeKey(step) },
+        StageMenu.Row("跳过前奏／间奏", "没人唱的一段超过 12 秒时，跳到下一句歌词前几秒。", { if (skipTarget(player.currentPosition) != null) "确认" else "—" }) { step ->
+            if (step == 0) {
+                menu.hide()
+                skipIntro()
+            }
+        },
+        StageMenu.Row("歌词", "MV 自带字幕时可以隐藏，每首歌分别记住。", { if (lyricView.shown) "显示" else "隐藏" }) { toggleLyrics() },
+        StageMenu.Row("歌词大小", value = { LYRIC_SIZE_NAMES[lyricSize] }) { step ->
+            lyricSize = (lyricSize + (if (step == 0) 1 else step) + LYRIC_SIZES.size) % LYRIC_SIZES.size
+            lyricView.scale = LYRIC_SIZES[lyricSize]
+            prefs.edit().putInt(KEY_LYRIC_SIZE, lyricSize).apply()
+        },
+        StageMenu.Row(
+            "歌词偏移", "歌词比声音早就往后调，晚就往前调。每次 50 毫秒。",
+            { if (lyricOffsetMs == 0L) "◀　0　▶" else "◀　${if (lyricOffsetMs > 0) "延后" else "提前"} ${kotlin.math.abs(lyricOffsetMs)} 毫秒　▶" },
+        ) { step ->
+            if (step != 0) {
+                lyricOffsetMs = (lyricOffsetMs + step * OFFSET_STEP_MS).coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS)
+                prefs.edit().putLong(KEY_OFFSET, lyricOffsetMs).apply()
+            }
+        },
+        StageMenu.Row(
+            "画面", "MV，或者随音乐动的舞台：条码、等高线、表盘、流光。选了舞台，之后的歌也不放 MV。",
+            { "◀　${if (pictureChoice() < 0) "MV" else STAGE_NAMES[stageStyle]}　▶" },
+        ) { step -> choosePicture(step) },
+        StageMenu.Row("歌词颜色", value = { "◀　${LyricView.COLOUR_NAMES[lyricView.colour]}　▶" }) { step ->
+            val count = LyricView.COLOURS.size
+            lyricView.colour = (lyricView.colour + (if (step == 0) 1 else step) + count) % count
+            prefs.edit().putInt(KEY_LYRIC_COLOUR, lyricView.colour).apply()
+        },
+        StageMenu.Row("歌词样式", "唱过的部分怎么显示。", { "◀　${LyricView.LOOK_NAMES[lyricView.look]}　▶" }) { step ->
+            val count = LyricView.LOOK_NAMES.size
+            lyricView.look = (lyricView.look + (if (step == 0) 1 else step) + count) % count
+            prefs.edit().putInt(KEY_LYRIC_LOOK, lyricView.look).apply()
+        },
+        StageMenu.Row("点歌二维码", "演唱中二维码怎么出现。暂停时总会显示。", { SCAN_NAMES[scanMode] }) { step ->
+            scanMode = (scanMode + (if (step == 0) 1 else step) + SCAN_NAMES.size) % SCAN_NAMES.size
+            prefs.edit().putInt(KEY_SCAN, scanMode).apply()
+        },
+        StageMenu.Row("重唱", value = { "确认" }) { step ->
+            if (step == 0) {
+                menu.hide()
+                restart()
+            }
+        },
+        StageMenu.Row("切歌", "换到已点列表的下一首；没有下一首就回歌单。", { "确认" }) { step ->
+            if (step == 0) {
+                menu.hide()
+                playNextOrLeave()
+            }
+        },
+        StageMenu.Row("话筒混响", "接了 USB 声卡时，给话筒加混响。", { if (Mic.on(this)) "开　▶" else "关　▶" }) { step ->
+            if (step >= 0) {
+                menu.hide()
+                micPanel.show()
+            }
+        },
+    )
+
+    /** The online MV stopped coming. The stage returns, and the MV is asked for once more. */
+    private fun pictureLost() {
+        picture?.release()
+        picture = null
+        pictureSeen = false
+        pictureOn = false
+        playerView.player = null
+        coverPicture()
+        awaitingPicture = !pictureRetried
+        showStage()
+        if (!pictureRetried) {
+            pictureRetried = true
+            findPicture()
+        }
+    }
+
+    /**
+     * Keeps the online MV with the sound. The picture is sent a little ahead of the song and held
+     * there until the song reaches it; when it falls behind it runs slightly fast, or jumps.
+     */
+    private fun followSound(position: Long) {
+        val silent = picture ?: return
+        if (silent.playbackState != Player.STATE_READY) {  // still loading, or past its last frame
+            silent.playWhenReady = false
+            return
+        }
+        val playing = player.isPlaying
+        val ahead = silent.currentPosition - position
+        val now = SystemClock.uptimeMillis()
+        if (pictureLoading) {
+            // The next jump gets the head start this one turned out to need.
+            pictureLoading = false
+            pictureLeadMs = ((now - pictureSoughtAt) * 5 / 4 + 300).coerceIn(PICTURE_MIN_LEAD_MS, PICTURE_MAX_LEAD_MS)
+        }
+        // Further ahead than any head start it was given: the song itself jumped back.
+        if (ahead > pictureLeadMs + 500 || ahead < -PICTURE_FAR_BEHIND_MS) {
+            if (now - pictureSoughtAt < PICTURE_SEEK_GAP_MS) return
+            Log.i(TAG, "MV is ${ahead}ms from the sound, jumps with a ${pictureLeadMs}ms head start")
+            silent.seekTo(position + if (playing) pictureLeadMs else 0)
+            silent.playWhenReady = false
+            pictureSoughtAt = now
+            pictureLoading = true
+            return
+        }
+        val hold = ahead > if (silent.playWhenReady) 60 else 20
+        silent.playWhenReady = playing && !hold
+        val speed = if (ahead < -60) 1.08f else 1f
+        if (silent.playbackParameters.speed != speed) silent.setPlaybackSpeed(speed)
+        if (pictureSeen && ahead > -150 && ahead < 150) pictureShown()
+        if (now - pictureLoggedAt > 10_000) {
+            pictureLoggedAt = now
+            Log.i(TAG, "MV is ${ahead}ms from the sound")
+        }
+    }
+
+    /** Feeds the stage what is sounding now, while it can be seen. */
+    private fun drawStage(position: Long, fraction: Float) {
+        if (stageLayer.visibility != View.VISIBLE) return
+        if (spectrum.epoch != spectrumEpoch) {
+            // The sound stream started over, as after a seek: its time zero is this position.
+            spectrumEpoch = spectrum.epoch
+            spectrumStartUs = position * 1000
+        }
+        var heard = false
+        if (player.isPlaying) {
+            heard = spectrum.read(position * 1000 - spectrumStartUs, levels)
+            unheard = if (heard) 0 else unheard + 1
+            if (unheard > 30) heard = spectrum.latest(levels)
+        }
+        stage.levels(if (heard) levels else null)
+        stage.fraction = fraction
+        stageShader.levels(if (heard) levels else null)
+        stageShader.fraction = fraction
+        stage.invalidate()
     }
 
     /** Goes on to the next ready request from the phone queue, or back to the list when there is none. */
@@ -296,11 +718,14 @@ class PlayerActivity : BaseActivity() {
             RoomWatcher.NEXT -> playNextOrLeave()
             RoomWatcher.TOGGLE -> if (!failed) togglePlay()
             RoomWatcher.ROLE -> if (!failed) toggleRole()
-            RoomWatcher.RESTART -> if (!failed && started) {
-                player.seekTo(0)
-                player.play()
-                showHud(getString(R.string.restarted))
-            }
+            RoomWatcher.RESTART -> if (!failed) restart()
+            RoomWatcher.LYRICS -> if (!failed) toggleLyrics()
+            RoomWatcher.REWIND -> if (!failed) seekBy(-SEEK_STEP_MS)
+            RoomWatcher.FORWARD -> if (!failed) seekBy(SEEK_STEP_MS)
+            RoomWatcher.KEY_UP -> if (!failed) changeKey(1)
+            RoomWatcher.KEY_DOWN -> if (!failed) changeKey(-1)
+            RoomWatcher.KEY_RESET -> if (!failed) changeKey(0)
+            RoomWatcher.SKIP_INTRO -> if (!failed) skipIntro()
         }
     }
 
@@ -311,12 +736,18 @@ class PlayerActivity : BaseActivity() {
         val playing = player.playWhenReady && !failed
         val original = role == Role.ORIGINAL
         val canSwap = backingSource >= 0 && originalSource >= 0
-        reports.execute { runCatching { Api.report(base, songId, songTitle, playing, original, canSwap) } }
+        val lyrics = lyricView.shown
+        val key = keyShift
+        val intro = started && skipTarget(player.currentPosition) != null
+        skipOffered = intro
+        reports.execute { runCatching { Api.report(base, songId, songTitle, playing, original, canSwap, lyrics, key, intro) } }
     }
 
     /** The code a phone scans to ask for songs: up as a song starts and whenever it is paused. */
     private fun showScan() {
-        val wanted = scanUrl != null && started && !failed && (intro || !player.isPlaying)
+        val turn = scanMode == SCAN_ALWAYS || (scanMode == SCAN_TURNS && scanUp)
+        val wanted = scanUrl != null && started && !failed && !micPanel.open && !menu.open &&
+            (intro || !player.isPlaying || turn)
         scan.visibility = if (wanted) View.VISIBLE else View.GONE
     }
 
@@ -347,9 +778,13 @@ class PlayerActivity : BaseActivity() {
         lyricView.invalidate()
         val duration = player.duration.takeIf { it > 0 } ?: fallbackDurationMs
         progress.fraction = if (duration > 0) position.toFloat() / duration else 0f
+        followSound(position)
+        drawStage(position, progress.fraction)
+        if (micPanel.open) micPanel.tick()
         val second = position / 1000
         if (second != shownSecond) {
             shownSecond = second
+            if (started && (skipTarget(position) != null) != skipOffered) report()
             clockView.text = "${clock(position)} / ${clock(duration)}"
         }
     }
@@ -374,6 +809,14 @@ class PlayerActivity : BaseActivity() {
     }
 
     private fun handleKey(keyCode: Int, first: Boolean): Boolean {
+        if (micPanel.open && micPanel.key(keyCode, first)) {
+            if (!micPanel.open) showScan()
+            return true
+        }
+        if (menu.open && menu.key(keyCode, first)) {
+            showScan()
+            return true
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> if (first) togglePlay()
@@ -385,7 +828,12 @@ class PlayerActivity : BaseActivity() {
                 if (offsetMode) nudgeOffset(OFFSET_STEP_MS) else seekBy(SEEK_STEP_MS)
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN,
             KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> if (first) toggleRole()
-            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> if (first) setOffsetMode(!offsetMode)
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (first) setOffsetMode(!offsetMode)
+            KeyEvent.KEYCODE_MENU -> if (first) {
+                setOffsetMode(false)
+                menu.show()
+                showScan()
+            }
             KeyEvent.KEYCODE_BACK -> if (offsetMode) setOffsetMode(false) else return false
             else -> return false
         }
@@ -491,16 +939,42 @@ class PlayerActivity : BaseActivity() {
         private const val EXTRA_ID = "id"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_HAS_VIDEO = "hasVideo"
+        private const val EXTRA_ONLINE_VIDEO = "onlineVideo"
         private const val EXTRA_HAS_BACKING = "hasBacking"
         private const val EXTRA_HAS_ORIGINAL = "hasOriginal"
         private const val EXTRA_VIDEO_CODEC = "videoCodec"
         private const val EXTRA_DURATION_MS = "durationMs"
         private const val KEY_OFFSET = "lyricOffsetMs"
+        private const val KEY_SCAN = "scanMode"
+        private const val KEY_STAGE_ONLY = "stageOnly"
+        private const val KEY_STAGE_STYLE = "stageStyle"
+        private const val KEY_LYRIC_COLOUR = "lyricColour"
+        private const val KEY_LYRIC_LOOK = "lyricLook"
+        private val STAGE_NAMES = arrayOf("条码", "等高线", "表盘", "流光")
+        private const val KEY_LYRIC_SIZE = "lyricSize"
+        private const val KEY_LYRICS_OFF = "lyricsOff:"
+        private const val KEY_SHIFT = "key:"
+        private const val KEY_RANGE = 6
+        private const val SKIP_LEAD_MS = 4_000L
+        private const val SKIP_MIN_QUIET_MS = 12_000L
+        private const val SKIP_WORTH_MS = 3_000L
+        private const val SCAN_TURNS = 0
+        private const val SCAN_ALWAYS = 1
+        private val SCAN_NAMES = arrayOf("隔一会儿出现", "一直显示", "只在暂停时")
+        private val LYRIC_SIZES = floatArrayOf(0.82f, 1f, 1.18f)
+        private val LYRIC_SIZE_NAMES = arrayOf("小", "标准", "大")
+        private const val SCAN_UP_MS = 8_000L
+        private const val SCAN_AWAY_MS = 20_000L
         private const val SEEK_STEP_MS = 10_000L
         private const val OFFSET_STEP_MS = 50L
         private const val MAX_OFFSET_MS = 2_000L
         private const val REPORT_EVERY_MS = 8_000L
         private const val INTRO_MS = 12_000L
+        private const val PICTURE_LEAD_MS = 2_500L
+        private const val PICTURE_MIN_LEAD_MS = 600L
+        private const val PICTURE_MAX_LEAD_MS = 8_000L
+        private const val PICTURE_FAR_BEHIND_MS = 700L
+        private const val PICTURE_SEEK_GAP_MS = 1_500L
 
         fun intent(context: Context, base: String, song: Song): Intent =
             Intent(context, PlayerActivity::class.java)
@@ -508,6 +982,7 @@ class PlayerActivity : BaseActivity() {
                 .putExtra(EXTRA_ID, song.id)
                 .putExtra(EXTRA_TITLE, song.title)
                 .putExtra(EXTRA_HAS_VIDEO, song.hasVideo)
+                .putExtra(EXTRA_ONLINE_VIDEO, song.onlineVideo)
                 .putExtra(EXTRA_HAS_BACKING, song.hasBacking)
                 .putExtra(EXTRA_HAS_ORIGINAL, song.hasOriginal)
                 .putExtra(EXTRA_VIDEO_CODEC, song.videoCodec)

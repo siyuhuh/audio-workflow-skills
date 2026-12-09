@@ -58,6 +58,13 @@ class RoomWatcher(
         const val ROLE = "role"
         const val RESTART = "restart"
         const val NEXT = "next"
+        const val LYRICS = "lyrics"
+        const val REWIND = "rewind"
+        const val FORWARD = "forward"
+        const val KEY_UP = "keyup"
+        const val KEY_DOWN = "keydown"
+        const val KEY_RESET = "keyreset"
+        const val SKIP_INTRO = "intro"
 
         private const val WAIT_SECONDS = 25
         private const val RETRY_MS = 3000L
