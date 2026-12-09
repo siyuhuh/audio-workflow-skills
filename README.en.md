@@ -44,6 +44,7 @@ The default desktop workflow does not download another model. Beta.5 adds packag
 | --- | --- | ---: |
 | `faster-whisper-small` | Local lyric transcription and timing | 464–486 MB |
 | `UVR-MDX-NET-Inst_HQ_3.onnx` | Default vocal/backing separation | 64 MB |
+| `bs_roformer_karaoke_anvuew.ckpt` | Optional "keep backing vocals": removes the lead voice only, much slower (builds after beta.10) | 195 MB |
 | Model total | Already included in the installer | About 527 MB |
 
 If you select a larger Whisper model in Studio's Advanced settings, the first use downloads it from Hugging Face and caches it locally:

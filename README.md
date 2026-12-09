@@ -44,6 +44,7 @@ VocalFlow 可以把 YouTube、哔哩哔哩、本地音视频或已有的人声�
 | --- | --- | ---: |
 | `faster-whisper-small` | 本地歌词识别与时间轴 | 约 464–486 MB |
 | `UVR-MDX-NET-Inst_HQ_3.onnx` | 默认人声 / 伴奏分离 | 约 64 MB |
+| `bs_roformer_karaoke_anvuew.ckpt` | 可选的「保留伴唱」：只去掉主唱，和声留在伴奏里，慢很多（beta.10 之后的版本） | 约 195 MB |
 | 模型合计 | 已包含在安装包中 | 约 527 MB |
 
 在 Studio 的“高级”设置中改用更大的 Whisper 模型时，第一次使用会从 Hugging Face 下载并缓存在本机：
@@ -84,7 +85,7 @@ VocalFlow 可以把 YouTube、哔哩哔哩、本地音视频或已有的人声�
 
 ## 电视端（实验）
 
-`apps/tv` 是一个 Android TV 客户端原型：电视放 MV、伴奏和逐字歌词，手机扫电视上的二维码点歌、切歌、换原唱 / 伴奏。歌曲由同一个 Wi-Fi 下那台电脑上的歌曲服务提供，新歌交给 VocalFlow Studio 处理。目前没有安装包，需要自己构建，说明见 [apps/tv/README.md](apps/tv/README.md)。
+`apps/tv` 是一个 Android TV 客户端原型：电视放 MV、伴奏和逐字歌词，手机扫电视上的二维码点歌、切歌、换原唱 / 伴奏；接上 USB 声卡可以给话筒加混响。歌曲由同一个 Wi-Fi 下那台电脑上的歌曲服务提供，新歌交给 VocalFlow Studio 处理。目前没有安装包，需要自己构建，说明见 [apps/tv/README.md](apps/tv/README.md)。
 
 ## 私有 Mac mini + iPhone 流程
 

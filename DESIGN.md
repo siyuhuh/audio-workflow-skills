@@ -1,6 +1,6 @@
-# Design System — VocalFlow Studio
+# Design System — VocalFlow
 
-> Always read this file before making any visual or UI change in `apps/desktop`. It is the source of truth for color, typography, spacing, motion, and the Studio/Stage surface model. When changing a design rule, add a Decisions Log entry.
+> Always read this file before making any visual or UI change in `apps/desktop`, `apps/tv` (the TV app and its phone page) or `apps/site`. It is the source of truth for color, typography, spacing, motion, and the Studio/Stage surface model. When changing a design rule, add a Decisions Log entry.
 
 VocalFlow Studio uses a **sage industrial flat** token system for Studio capture/home, and a dedicated **Room instrument** language (ink canvas + accent-tinted panels, barcode tuner, digital mono readouts) inspired by precision clock/alarm UIs. Studio keeps terracotta-led sage by default; Room panel hue follows the Settings accent. **Corners use a radius hierarchy** — soft panels and circular actions where the instrument reference asks for them; sharp only on technical meters/hairlines.
 
@@ -10,6 +10,98 @@ VocalFlow Studio uses a **sage industrial flat** token system for Studio capture
 - **Who it's for:** Singers, creators, video editors, and language learners.
 - **Core flow:** Capture → Process → Review → Enter Room → Export.
 - **UI promise:** Keep the current package, progress state, and next action obvious without visual clutter.
+
+## One System, Six Surfaces
+
+VocalFlow is seen in six places. They share one set of roles; each surface holds the values in the form its platform needs. When a role's value changes, change it everywhere it is held.
+
+| Surface | Where the values live | Mood |
+| --- | --- | --- |
+| Studio (home, Add, review, Settings) | `apps/desktop/src/renderer/styles.css` `:root` and `[data-accent]` palettes | Sage paper, or its dark olive; four palettes |
+| Room lobby and Stage | same file, `--room-*` / `--ktv-*` | Always the dark ink instrument |
+| Studio's phone page (QR code) | `apps/desktop/src/main/lib/remotePage.ts` | Ink instrument |
+| TV app | `apps/tv/android/app/src/main/res/values/colors.xml`, stage shaders | Ink instrument |
+| TV's phone page | `apps/tv/server/remote.html` | Ink instrument |
+| Website | `apps/site/index.html` | Sage paper in light, Room ink in dark, logo green as the only accent |
+
+### Colour roles
+
+The ink instrument set is one palette in three notations. Studio's Room tokens are OKLCH and retint with the Settings accent; the TV and the two phone pages hold the fixed hex values of the same roles.
+
+| Role | Studio Room token | TV / phone pages | Use |
+| --- | --- | --- | --- |
+| Canvas | `--room-ink` | `#0C100D` | The stage, the page |
+| Raised | `--room-ink-elevated` | `#181D19` | Now-playing block, sheets, menus |
+| Rule | `--rule` | `#E4E7DE` at 20% | 1px dividers; never a button outline in Studio |
+| Text | `--room-panel` on ink | `#E4E7DE` | Primary text |
+| Dim text | `--room-panel-dim` | `#8D968A` | Secondary lines, hints |
+| Sage | `--room-panel` | `#A9B5A0` | Section labels, quiet marks |
+| Action | `--primary` (terracotta in the sage palette) | `#E0895A` | The one main action on a view; the sung lyric by default |
+| Needle | `--room-needle` | `#E5484D` | Position needles, failures, destructive actions; nothing else |
+
+Rules that hold on every surface:
+
+- One filled action per view. Everything else is text or a hairline key.
+- Red is the needle and failure. It is never a focus mark and never decoration.
+- No colour outside these roles. Lyric colours (lake blue, amber) are content, chosen by the singer, and appear only in the sung fill.
+
+### Type
+
+- Sans is the system stack everywhere (San Francisco / PingFang, Segoe UI / YaHei, Roboto / Noto on the TV). Mono only for clocks, counts and technical readouts.
+- Small UI text in Studio uses six steps and nothing between them: `--type-micro` 10px, `--type-caption` 11px, `--type-label` 12px, `--type-body-sm` 13px, `--type-body` 14px, `--type-title` 15px. Larger text uses Tailwind's scale or a `clamp()` for display numerals and lyrics.
+- Weights: 400 body, 500 and 600 controls and headings, 700 rare emphasis. No other weight. (The Stage's "poster" lyric style is content and may be heavier.)
+- The phone pages: 16px body, 12–13px secondary, 22px title. The TV: sizes are fractions of the screen height, so they hold at any resolution.
+- No letter-spacing on Chinese. Tracked uppercase only for short Latin labels.
+
+### Shape, space and targets
+
+- Radius says level: panel 28px, card 16–24px, well or row 12px, pill for circular icon keys and the nav capsule, 0 for text keys, meters and needles. The ink instrument surfaces outside Studio (TV, phone pages) are all square: rows divided by hairlines, no cards.
+- Spacing is a 4px base. Rows are divided by rules, not by gaps between boxes.
+- **No boxes around content (2026-12-09).** A song, a section or an empty state has no border, no filled card behind it and no shadow box. A section starts with one hairline and its label; items inside are separated by space. A border is kept only where it is the control itself: a segment strip, a swatch ring, an input's rule, a hairline key on the phone pages. Do not put a framed card inside a framed card. Done on Home; the Add page's deck and the Room lobby still have frames from before.
+- Targets: 40px in Studio, 32px for compact Stage controls, 40–50px on phones. On the TV every action is reachable with the D-pad and the focused row is filled (`row_focused`), never outlined in red.
+
+### Motion
+
+- 140ms for presses and hovers, 220ms for panels, 360ms for scene changes; ease-out `cubic-bezier(0.23, 1, 0.32, 1)`. Press feedback is `scale(0.97)`.
+- Motion follows a cause (a press, a song starting, a scroll). Nothing loops for decoration except the stage picture, which follows the music.
+
+### Components shared by the surfaces
+
+- **Primary key:** filled with the action colour, square, one per view. In Studio: `Button variant="primary"` (`.uiKeyPrimary`).
+- **Secondary key:** text only in Studio (south-fill hover); a hairline box on the phone pages, where there is no hover.
+- **Input:** no box. A quiet rule under the text that strengthens on focus. No accent ring on a field that is focused on arrival.
+- **List row:** index or cover, title on one line with an ellipsis, one dim secondary line, at most one trailing control. State is said in the secondary line, in the action colour when ready and in needle red when failed.
+- **Per-item actions:** behind "⋯", in a bottom sheet on phones, the tool popover in the Room, the menu on the TV. Destructive actions last, in needle red.
+- **Empty state:** one dim sentence that says what to do next.
+- **Cover without a picture:** the song's first letters (`coverInitials`), never punctuation.
+
+### Fewer controls (2026-12-09)
+
+Siyu's rule: "尽量减少用户负担". A screen shows what most people use on most visits; the rest stays one step away, in the place it belongs.
+
+- **A setting is one row, not a grid of buttons.** On or off is a switch (`.roomSwitch`). A colour is a square swatch with a hairline ring when chosen (`.roomSwatches`); its name is the tooltip and the accessible label. Two to five named choices are one strip of segments inside a hairline (`.roomSegments`): the chosen segment gets a faint fill and full-strength text, never the solid sage fill, which is kept for the one primary action of a screen. Labels are one word ("Effect", "Font", "Color", "Picture").
+- **A hint is a tooltip** (`title`) on its row unless the user cannot go on without reading it.
+- **A song is a record in a pile** (`RecordStack`, 2026-12-09 night, replacing the round picture disc of the same evening, which Siyu found flat and cheap-looking: "质感看着比较丑"; the reference was a phone app that shows albums as a pile of sleeves). Home is the whole library as one pile seen in real perspective. A record lies flat and is three planes: the cover (`/api/cover?id=`, kept in `userData/covers`) on its top and again on its underside, and a front edge printed with the title in the cover's own colour (`lib/coverTint.ts` reads it off the picture once and remembers it; black or white text, whichever reads). The eye stays at one height of the window (38% down), so a record above it shows its underside, one below it its top, and scrolling carries every record through eye level. The far part of a cover is shaded, as under the record above it. Pointed at or focused, a record slides out of the pile towards the viewer; a press on its cover or title opens the song. The edge carries, at its right end, one dim note of what is unusual (sample, no backing, no lyrics, cannot play), which gives way to two text keys, edit and remove, while the record is pointed at. A song without a picture is a charcoal record with its first letters. It is plain CSS and no script runs per frame: the page's scroller holds `perspective`, and every element between it and a plane keeps `transform-style: preserve-3d` and must not clip, fade or filter, or the pile goes flat. No WebGL, no canvas drawing, no blur. A steep view also hides how soft video thumbnails are. The TV app's library is the same pile (`PileView`, TV 0.8.0), drawn natively: the chosen record rests a little below the eye and slides out, records not chosen stand back a shade darker, and the edge also carries the song's length; its menu can switch back to the plain list. With songs in the library, Home has no introduction band; Add and Room are in the nav capsule.
+- **A song's details are behind its card.** Home and Add show the library and the composer only. Lyrics editing, "Create backing", "Open original" and "Open folder" are in the review scene opened by the card's edit button; the last three are ghost keys beside the one primary key. Only a transcript (not a karaoke song) is still reviewed in place.
+
+### Consistency check, 2026-12-08
+
+Found and fixed:
+
+- Primary and danger buttons had no fill: `button.uiKey` outranked `.uiKeyPrimary`, so the main action looked like every other key. They are filled again.
+- 24 small font sizes between 9px and 15px, and 12 font weights. Now six sizes and four weights.
+- Studio's phone page had its own palette, radii and green buttons. It now uses the ink instrument set, like the TV's page.
+- The Add field showed the accent ring on arrival, which read as an error. It now strengthens its rule.
+- Home and the Room lobby opened on an introduction instead of the songs; the lobby showed the song count twice; every card repeated one sentence. Songs now come first, the count appears once, and the sentence shows only when a package cannot be played.
+- Covers showed the title's first two characters, often a bracket.
+
+Known and still open:
+
+- `styles.css` still defines unused `--skeuo-*`, `--groove-*`, `--sidebar-*` and `--chart-*` tokens from earlier directions.
+- Eight `backdrop-filter` uses remain, against the no-glass rule (the hover fill and some panels).
+- `playbackSummary` texts in `App.tsx` are English only.
+- Settings: the token field is a light pill inside a dark panel.
+- The TV and phone pages hold hex copies of the roles; nothing checks them against Studio's tokens.
 
 ## Tailwind Entry
 
@@ -82,6 +174,9 @@ Renderer aliases (`--color-surface`, `--color-accent`, `--ktv-*`) must map back 
 
 - Active lyric fill uses `--ktv-accent` / `--room-panel` for contrast on ink video; avoid neon cyan/pink.
 
+- Lyric colour is a separate choice from the effect: white (each effect's own fill), the Settings accent, sage, lake blue or amber. It only changes the sung fill.
+- Stage picture: MV, the barcode bars, or one of three shaders (contours, dial, flow) drawn in ink, sage and terracotta only. Chosen in the Text Style popover; choosing a picture keeps MVs off for the following songs until MV is chosen again.
+
 ## Accessibility
 
 - Preserve `:focus-visible`.
@@ -140,3 +235,14 @@ Converted in the current experience pass:
 | 2026-07-23 | Restore translucent Native Studio cards | The solid outer-card fill was masking the material treatment; the remaining unpaired toggle now spans both grid columns for a balanced layout. |
 | 2026-07-31 | Compact post-recording review desk | Keep recording production inside the existing take expansion so Stage stays lyrics-first while users can remix, rename, export, and remove takes without leaving the room. |
 | 2026-12-08 | Per-song Stage lyrics switch in Text Style | MVs with burned-in subtitles clashed with Stage lyrics. The Show/Hide switch lives in the existing Text Style popover, so the dock keeps its four tools; it is remembered per song, the `Aa` trigger is struck through while lyrics are off, and the bottom scrim shortens so the MV's own subtitles stay readable. |
+| 2026-12-08 | Stage picture and lyric colour in Text Style | Siyu wanted to swap the MV for a music visualizer and to pick lyric colours. Both live in the existing Text Style popover so the dock keeps four tools; the shaders are shared with VocalFlow TV and stay inside the Room palette. |
+| 2026-12-08 | Skip intro/break and count-in on the Stage | A long intro or break leaves singers waiting. A small pill in the Stage's bottom-right corner appears only while 12 s or more without singing lie ahead and jumps to 4 s before the next line; three dots in the lyric colour count the last 3 s in. No permanent control is added. |
+| 2026-12-08 | Key change in the Room's volume panel | Changing key is a sound setting, so it sits with the volumes as one row (♮ reset, −, value, +) and adds nothing to the dock. Text glyphs are used because the icon set has no musical signs. |
+| 2026-12-08 | The phone page behind the Room's QR code shares VocalFlow TV's request-page language | Siyu asked whether the two phone pages were one style; they were not. Ink canvas, hairline rows, square keys, terracotta only on the main action, a bottom sheet for per-request actions. |
+| 2026-12-08 | One system for six surfaces; type scale of six sizes and four weights; primary keys filled again | Siyu asked for a design system and a consistency check. The roles were already shared in practice but written down only for Studio; small text sizes and weights had drifted, and a specificity slip had removed the fill from every primary button. |
+| 2026-12-09 | Text Style is a short list: switch, swatches, three segment strips | Siyu: the panel had too many buttons. Ten filled two-column buttons and two paragraphs of hints became one preview line, a lyrics switch, five colour swatches and one strip each for effect, font and picture; the panel no longer scrolls at normal window heights. |
+| 2026-12-09 | Library covers are the video's own picture, flat | Siyu: the 3D card had no real cover to show, only letters. The picture is fetched once per song from the video page (YouTube image host, Bilibili view API) and cached; three.js is no longer used for covers. |
+| 2026-12-09 | The package block left Home and Add | Siyu: nobody used it there. Its actions moved to the review scene behind each card's edit button. |
+| 2026-12-09 | One search box. An artist's songs show as outlined text keys above the results; "More results" is one plain key under the list; search sources are two toggles in Settings | Siyu: ten results were too few, and she asked for a search by artist and for a choice of sources. No second search mode and no tabs: the list appears only when the text is an artist's name, and the sources are set once, away from the search. Same pattern on the three surfaces that search (Add page, Studio's phone page, TV's phone page). |
+| 2026-12-09 | Home shows songs as picture discs; no boxes around content; no introduction band once there are songs | Siyu, on a screenshot of the card grid: "UI 不好看", "显得这么窄", "框框和边框太多了", "首页可以做这种创意封面专辑的感觉 类似唱片 黑胶播放那种 3D" (reference: a film studio's page of printed discs on a plain ground). The narrow picture was a fault: `.albumCover { position: relative }` outranked the utility that stretched it over the card, so it collapsed to a band. The card, its border, the badges, the hover tray and the round trash key were five frames for one song. |
+| 2026-12-09 | Home is a pile of records in perspective, replacing the picture discs | Siyu, on the discs: "效果有点一般", "质感看着比较丑", the covers looked soft; she sent a phone app's pile of album sleeves ("或者这样呢"). The pile shows the whole library, not the latest six. The disc components are still in the source, unused, until she confirms. |
