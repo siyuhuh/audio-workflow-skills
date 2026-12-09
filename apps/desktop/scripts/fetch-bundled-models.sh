@@ -10,8 +10,10 @@
 # seeds them into the user-data shadow folders so the desktop runs
 # offline-by-default.
 #
-# Disk + bandwidth budget at the chosen defaults (~530 MB):
+# Disk + bandwidth budget at the chosen defaults (~725 MB):
 #   * Vocal separator (UVR-MDX-NET-Inst_HQ_3.onnx)        ~ 64 MB
+#   * Lead-vocal separator, for "keep backing vocals"
+#     (bs_roformer_karaoke_anvuew.ckpt, GPL-3.0)          ~ 195 MB
 #   * Whisper transcribe (Systran/faster-whisper-small)   ~ 465 MB
 #
 # Override via env vars:
@@ -76,6 +78,46 @@ shutil.rmtree(os.path.join(dst_dir, ".hf-tmp"), ignore_errors=True)
 print(f"[separator] Wrote {final}")
 PY
 fi
+
+# The model behind "keep backing vocals" and its config. Both come from the
+# audio-separator project's release and are checked against a pinned SHA-256,
+# so the installer never carries a file other than the one that was tested.
+SEP_DIR="$SEP_DIR" "$PYTHON_BIN" - <<'PY'
+import hashlib
+import os
+from pathlib import Path
+from urllib.request import urlopen
+
+base = "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs"
+files = {
+    "bs_roformer_karaoke_anvuew.ckpt": "206d04757cb5f75ca3b55f8a0a48f5c26aa2351d4ff3c7adbfc9affa30ea3ae4",
+    "config_bs_roformer_karaoke_anvuew.yaml": "5cb3f127ecbc6a8e37f31ea7e05f60f360a44da43e857bde805b7b68558f6338",
+}
+
+
+def digest(path):
+    found = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            found.update(block)
+    return found.hexdigest()
+
+
+for filename, expected in files.items():
+    target = Path(os.environ["SEP_DIR"]) / filename
+    if target.exists() and digest(target) == expected:
+        print(f"[separator] {filename} already present — skipping")
+        continue
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    with urlopen(f"{base}/{filename}", timeout=120) as response, temporary.open("wb") as out:
+        for block in iter(lambda: response.read(1024 * 1024), b""):
+            out.write(block)
+    if digest(temporary) != expected:
+        temporary.unlink()
+        raise SystemExit(f"[fatal] {filename} does not match its pinned SHA-256")
+    temporary.replace(target)
+    print(f"[separator] Wrote {target}")
+PY
 
 # UVR also needs its catalog and architecture parameters, even when weights exist.
 SEP_DIR="$SEP_DIR" "$PYTHON_BIN" - <<'PY'

@@ -28,7 +28,7 @@
   "stylePreview": "预览",
   "styleSample": "时间等不了人",
   "lyricsVisibility": {
-    "label": "舞台歌词",
+    "label": "歌词",
     "show": "显示",
     "hide": "隐藏",
     "hint": "只对这首歌生效。MV 自带字幕时可以隐藏，避免两层字幕叠在一起。",
@@ -40,7 +40,7 @@
     "vocal": "人声"
   },
   "effects": {
-    "sweep": "绿色扫光",
+    "sweep": "扫光",
     "outline": "描边",
     "neon": "霓虹",
     "impact": "冲击"
@@ -96,8 +96,8 @@
   "noLocalTrack": "没有本地音轨",
   "noLocalAudio": "没有可用的本地音频轨道。",
   "trackRole": "音轨角色",
-  "effect": "歌词效果",
-  "font": "歌词字体",
+  "effect": "效果",
+  "font": "字体",
   "returnTrack": "返回",
   "useTrack": "使用",
   "trackLabels": {
@@ -182,5 +182,32 @@
     "empty": "暂无可编辑歌词。",
     "nudgeEarlier": "歌词提前 0.1 秒",
     "nudgeLater": "歌词延后 0.1 秒"
+  },
+  "key": {
+    "label": "升降调",
+    "original": "原调",
+    "up": "升半个音",
+    "down": "降半个音",
+    "reset": "回到原调",
+    "hint": "一格半个音，每首歌分别记住。录音时按原调。"
+  },
+  "skipIntro": "跳过前奏",
+  "skipBreak": "跳过间奏",
+  "stageVisual": {
+    "label": "画面",
+    "mv": "MV",
+    "bars": "条码",
+    "contour": "等高线",
+    "rings": "表盘",
+    "flow": "流光",
+    "hint": "不想看 MV 时换成随音乐动的画面。选了之后，后面的歌也不放 MV。"
+  },
+  "lyricColor": {
+    "label": "颜色",
+    "white": "白",
+    "accent": "主题色",
+    "sage": "鼠尾草绿",
+    "blue": "湖蓝",
+    "amber": "琥珀"
   }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import type { AccentColor, AppLocale, ThemeMode, UvrDetectionResult } from "../../shared/types";
+import type { AccentColor, AppLocale, MediaSearchSource, ThemeMode, UvrDetectionResult } from "../../shared/types";
+import { MEDIA_SEARCH_SOURCES } from "../../shared/types";
 import { motionDuration, motionEase } from "../lib/motion";
 import type { Translator } from "../lib/types";
 import { cn } from "../lib/cn";
@@ -35,6 +36,8 @@ interface SettingsPanelProps {
   hfToken: string | null;
   hfEndpoint: string | null;
   separatorModelDir: string | null;
+  searchSources: MediaSearchSource[];
+  onSearchSourcesChange: (sources: MediaSearchSource[]) => void | Promise<void>;
   uvrDetection: UvrDetectionResult | null;
   onThemeModeChange: (themeMode: ThemeMode) => void | Promise<void>;
   onAccentColorChange: (accentColor: AccentColor) => void | Promise<void>;
@@ -81,6 +84,8 @@ export function SettingsPanel({
   hfToken,
   hfEndpoint,
   separatorModelDir,
+  searchSources,
+  onSearchSourcesChange,
   uvrDetection,
   onThemeModeChange,
   onAccentColorChange,
@@ -216,6 +221,41 @@ export function SettingsPanel({
                 </p>
               </div>
               <LanguageSwitcher value={locale} onChange={onLocaleChange} t={t} />
+            </section>
+
+            <section className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs">
+              <div>
+                <h3 className="m-0 text-sm font-semibold text-foreground">
+                  {t("settings:searchSources.title")}
+                </h3>
+                <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
+                  {t("settings:searchSources.description")}
+                </p>
+              </div>
+              <div role="group" aria-label={t("settings:searchSources.title")} className="grid grid-cols-2 gap-2">
+                {MEDIA_SEARCH_SOURCES.map((source) => {
+                  const selected = searchSources.includes(source);
+                  // A search needs somewhere to look: the last source stays on.
+                  const last = selected && searchSources.length === 1;
+                  return (
+                    <button
+                      key={source}
+                      type="button"
+                      aria-pressed={selected}
+                      disabled={last}
+                      title={last ? t("settings:searchSources.keepOne") : undefined}
+                      className={cn(choiceClasses, selected && choiceSelectedClasses)}
+                      onClick={() =>
+                        void onSearchSourcesChange(
+                          selected ? searchSources.filter((item) => item !== source) : [...searchSources, source]
+                        )
+                      }
+                    >
+                      {source === "bilibili" ? "Bilibili" : "YouTube"}
+                    </button>
+                  );
+                })}
+              </div>
             </section>
 
             <section

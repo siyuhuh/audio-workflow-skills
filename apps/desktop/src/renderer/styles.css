@@ -47,6 +47,14 @@
   --font-sans: var(--font-sans-stack);
   --font-serif: var(--font-serif-stack);
   --font-mono: var(--font-mono-stack);
+  /* Type scale for small UI text. One step per role; sizes between the steps are not used.
+     (Not named --text-*: Tailwind's own utilities read those.) Weights: 400, 500, 600, 700 only. */
+  --type-micro: 0.625rem;    /* 10px: tick labels, badges on instruments */
+  --type-caption: 0.6875rem; /* 11px: metadata, eyebrows, hints */
+  --type-label: 0.75rem;     /* 12px: control labels, secondary lines */
+  --type-body-sm: 0.8125rem; /* 13px: dense lists, panel text */
+  --type-body: 0.875rem;     /* 14px: body text in panels */
+  --type-title: 0.9375rem;   /* 15px: row titles, small headings */
   --radius: 0.75rem;
   --radius-sm: 0.5rem;
   --radius-md: 0.75rem;
@@ -928,7 +936,7 @@ html[data-platform="darwin"] :is(.brandLogo, .brandHeaderActions, .brandIconButt
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 15px;
+  font-size: var(--type-title);
   line-height: 1;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1000,7 +1008,7 @@ html[data-platform="darwin"] :is(.brandLogo, .brandHeaderActions, .brandIconButt
 }
 
 .brandLogoLight {
-  font-weight: 300;
+  font-weight: 400;
 }
 
 .brandLogoMeta {
@@ -1083,7 +1091,7 @@ html[data-platform="darwin"] :is(.brandLogo, .brandHeaderActions, .brandIconButt
   border-radius: var(--radius-pill);
   background: color-mix(in oklch, var(--card) 72%, transparent);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(--type-label);
   letter-spacing: 0.02em;
   cursor: pointer;
   box-shadow: none;
@@ -1224,6 +1232,7 @@ button.uiKey::after {
 }
 
 .uiKeyPrimary,
+button.uiKey.uiKeyPrimary,
 .captureKeyPrimary {
   background: var(--primary);
   color: var(--primary-foreground);
@@ -1237,6 +1246,8 @@ button.uiKey::after {
 }
 
 .uiKeyPrimary:hover:enabled,
+button.uiKey.uiKeyPrimary:hover:enabled,
+button.uiKey.uiKeyPrimary:focus-visible:enabled,
 .captureKeyPrimary:hover:enabled,
 .uiKeyPrimary:focus-visible:enabled,
 .captureKeyPrimary:focus-visible:enabled {
@@ -1244,7 +1255,8 @@ button.uiKey::after {
   color: var(--primary-foreground);
 }
 
-.uiKeyDanger {
+.uiKeyDanger,
+button.uiKey.uiKeyDanger {
   background: var(--destructive);
   color: var(--destructive-foreground);
 }
@@ -1271,7 +1283,7 @@ button.uiKey::after {
   padding: 0;
   border-radius: var(--radius-pill);
   letter-spacing: 0.08em;
-  font-size: 0.62rem;
+  font-size: var(--type-micro);
   font-weight: 600;
 }
 
@@ -1279,7 +1291,7 @@ button.uiKey::after {
 .captureCircleGo {
   width: 5.5rem;
   height: 5.5rem;
-  font-size: 0.7rem;
+  font-size: var(--type-caption);
 }
 
 .uiWell {
@@ -1331,7 +1343,7 @@ button.uiKey::after {
   background: transparent;
   color: var(--muted-foreground);
   font-family: var(--font-family-sans);
-  font-weight: 560;
+  font-weight: 500;
   letter-spacing: 0;
   text-transform: none;
   cursor: pointer;
@@ -1341,13 +1353,13 @@ button.uiKey::after {
 .segControlItem--sm {
   min-height: 32px;
   padding: 0 14px;
-  font-size: 12px;
+  font-size: var(--type-label);
 }
 
 .segControlItem--md {
   min-height: 36px;
   padding: 0 16px;
-  font-size: 13px;
+  font-size: var(--type-body-sm);
 }
 
 .segControl--pill .segControlItem {
@@ -1489,7 +1501,7 @@ button.uiKey::after {
   justify-content: space-between;
   padding: 0 4px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--type-micro);
   letter-spacing: 0.04em;
   color: color-mix(in oklch, var(--foreground) 42%, transparent);
 }
@@ -1525,7 +1537,7 @@ button.uiKey::after {
   align-items: center;
   gap: 7px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -1564,7 +1576,7 @@ button.uiKey::after {
 
 .captureLcdBadge {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--type-micro);
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1588,7 +1600,7 @@ button.uiKey::after {
   display: grid;
   gap: 3px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption);
   line-height: 1.35;
   color: color-mix(in oklch, var(--panel-dark-fg) 55%, transparent);
 }
@@ -1605,7 +1617,7 @@ button.uiKey::after {
   align-items: center;
   gap: 8px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--type-micro);
   color: color-mix(in oklch, var(--panel-dark-fg) 45%, transparent);
 }
 
@@ -1691,7 +1703,7 @@ button.uiKey::after {
 .capturePadLabel {
   position: absolute;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: var(--type-micro);
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -1780,7 +1792,7 @@ button.uiKey::after {
   background: transparent !important;
   box-shadow: none !important;
   color: oklch(0.95 0 0);
-  font-size: 0.95rem;
+  font-size: var(--type-title);
   font-weight: 500;
   outline: none !important;
 }
@@ -1806,7 +1818,7 @@ button.uiKey::after {
   border: 0;
   background: transparent;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--type-micro);
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1855,7 +1867,7 @@ button.uiKey::after {
   padding: 0 14px;
   border-radius: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1867,7 +1879,7 @@ button.uiKey::after {
 
 .captureHintLine {
   margin: 0;
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   font-weight: 500;
   color: color-mix(in oklch, var(--foreground) 48%, transparent);
 }
@@ -1885,7 +1897,7 @@ button.uiKey::after {
   list-style: none;
   padding: 11px 14px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1980,7 +1992,7 @@ button.uiKey::after {
 
 .captureCheckLabel {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--type-label);
   font-weight: 500;
   letter-spacing: 0.04em;
 }
@@ -2013,6 +2025,74 @@ button.uiKey::after {
   list-style: none;
   max-height: 52vh;
   overflow: auto;
+}
+
+/* An artist's songs above the video results: plain text keys in a wrapping row, no fills. */
+.captureArtist {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.captureArtistHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: var(--type-caption);
+  font-weight: 600;
+}
+
+.captureArtistHead .captureKey {
+  font-size: var(--type-caption);
+}
+
+.captureArtistSongs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.captureArtistSong {
+  max-width: 22em;
+  height: 28px;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--type-caption);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 140ms var(--motion-ease-out), border-color 140ms var(--motion-ease-out);
+}
+
+.captureArtistSong:hover,
+.captureArtistSong:focus-visible {
+  border-color: var(--rule-strong);
+  background: var(--hover-fill);
+}
+
+.captureArtistSong[aria-pressed="true"] {
+  border-color: var(--foreground);
+  font-weight: 600;
+}
+
+.captureResultsMore {
+  display: flex;
+  justify-content: center;
+  padding: 12px 16px;
+  border-top: 1px solid var(--rule);
+  color: var(--muted-foreground);
+  font-size: var(--type-caption);
+  font-weight: 500;
 }
 
 .captureResultRow {
@@ -2062,7 +2142,7 @@ button.uiKey::after {
 
 .captureResultMeta {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   font-weight: 500;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
@@ -2107,121 +2187,619 @@ button.uiKey::after {
 
 .selectionGallery {
   display: grid;
-  gap: 16px;
+  gap: clamp(28px, 4vw, 56px);
 }
 
-.selectionTile {
+/* ── Home: the library as a pile of records ───────────────────────────
+   Real perspective, no script. The page's scroller holds the perspective, so the eye stays at one
+   height of the window while the records scroll through it: above the eye a record shows its
+   underside, below it its top. Each record is three planes (top, underside, front edge). Every
+   element between the scroller and a plane must keep `transform-style: preserve-3d` and must not
+   clip, fade or filter, or the pile goes flat and the records stop hiding one another by depth. */
+
+.appShell[data-has-library="true"][data-workspace-mode="home"] .studioScrollRegion {
+  --record: clamp(280px, 44vw, 560px);
+  --record-edge: 24px;
+  --record-pitch: 62px;
+  perspective: calc(var(--record) * 2.4);
+  perspective-origin: 50% 38%;
+}
+
+.appShell[data-has-library="true"][data-workspace-mode="home"] .studioDeck,
+.appShell[data-has-library="true"][data-workspace-mode="home"] .studioDeckInner,
+.appShell[data-has-library="true"][data-workspace-mode="home"] .selectionGallery {
+  transform-style: preserve-3d;
+}
+
+.appShell[data-has-library="true"][data-workspace-mode="home"] .selectionGallery {
+  gap: 20px;
+}
+
+.recordStackHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: var(--type-caption);
+}
+
+.recordStack {
+  display: grid;
+  justify-items: center;
+  /* Records above the eye are drawn higher than they are laid out: room for the first one. */
+  padding: 36px 0 34vh;
+  transform-style: preserve-3d;
+}
+
+.stackRecord {
+  --spine: #1c1f1d;
+  --spine-ink: #f2f4f1;
+  position: relative;
+  width: var(--record);
+  height: var(--record-pitch);
+  transform-style: preserve-3d;
+  /* The box itself is a plane standing in the middle of the record; only the faces take the pointer. */
+  pointer-events: none;
+}
+
+.stackRecordBody {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  transition: transform 360ms var(--motion-ease-out);
+}
+
+/* Pointed at, a record slides out of the pile towards you. */
+.stackRecord:not([data-disabled="true"]):hover .stackRecordBody,
+.stackRecord:not([data-disabled="true"]):focus-within .stackRecordBody {
+  transform: translateZ(calc(var(--record) * 0.16));
+}
+
+.stackRecordTop,
+.stackRecordUnder {
+  position: absolute;
+  left: 0;
+  top: calc(50% - var(--record) / 2);
+  width: var(--record);
+  height: var(--record);
+  overflow: hidden;
+  background: var(--spine);
+  backface-visibility: hidden;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.stackRecordTop {
+  transform: translateY(calc(var(--record-edge) / -2)) rotateX(90deg);
+}
+
+.stackRecordUnder {
+  transform: translateY(calc(var(--record-edge) / 2)) rotateX(-90deg);
+}
+
+.stackRecord[data-disabled="true"] .stackRecordTop,
+.stackRecord[data-disabled="true"] .stackRecordUnder {
+  cursor: default;
+}
+
+.stackRecordTop img,
+.stackRecordUnder img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 320ms ease;
+}
+
+.stackRecord[data-loaded="true"] .stackRecordTop img,
+.stackRecord[data-loaded="true"] .stackRecordUnder img {
+  opacity: 1;
+}
+
+.stackRecord[data-disabled="true"] img {
+  filter: grayscale(1);
+}
+
+/* The far half of a cover lies under the record above it: darker there, with one line of light
+   along the edge nearest you. The underside is in its own shade. */
+.stackRecordTop::after,
+.stackRecordUnder::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.stackRecordTop::after {
+  background: linear-gradient(to bottom, rgb(0 0 0 / 0.62), rgb(0 0 0 / 0.18) 58%, transparent 84%);
+  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.28);
+}
+
+.stackRecordUnder::after {
+  background: linear-gradient(to top, rgb(0 0 0 / 0.7), rgb(0 0 0 / 0.34) 60%, rgb(0 0 0 / 0.2));
+}
+
+.stackRecordInitials {
+  position: absolute;
+  left: 6%;
+  bottom: 4%;
+  color: var(--spine-ink);
+  font-size: calc(var(--record) * 0.2);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  opacity: 0.5;
+}
+
+.stackRecordUnder .stackRecordInitials {
+  top: 4%;
+  bottom: auto;
+}
+
+.stackRecordSpine {
+  position: absolute;
+  left: 0;
+  top: calc(50% - var(--record-edge) / 2);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: var(--record);
+  height: var(--record-edge);
+  padding: 0 12px;
+  transform: translateZ(calc(var(--record) / 2));
+  background:
+    linear-gradient(to bottom, rgb(255 255 255 / 0.16), transparent 34%, rgb(0 0 0 / 0.2)),
+    var(--spine);
+  color: var(--spine-ink);
+  pointer-events: auto;
+  transition: background-color 320ms ease;
+}
+
+.stackRecordName {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--type-caption);
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.stackRecordName:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.stackRecordName:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: -3px;
+}
+
+.stackRecordNote {
+  flex: none;
+  font-size: var(--type-micro);
+  font-weight: 500;
+  opacity: 0.66;
+  white-space: nowrap;
+}
+
+.stackRecordKeys {
+  display: none;
+  flex: none;
+  gap: 12px;
+}
+
+.stackRecordKeys button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--type-micro);
+  font-weight: 600;
+  opacity: 0.72;
+  cursor: pointer;
+}
+
+.stackRecordKeys button:hover,
+.stackRecordKeys button:focus-visible {
+  opacity: 1;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  outline: none;
+}
+
+.stackRecord:hover .stackRecordKeys,
+.stackRecord:focus-within .stackRecordKeys {
+  display: flex;
+}
+
+.stackRecord:hover .stackRecordNote,
+.stackRecord:focus-within .stackRecordNote {
+  display: none;
+}
+
+@media (hover: none) {
+  .stackRecordKeys {
+    display: flex;
+  }
+  .stackRecordNote {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stackRecordBody {
+    transition-duration: 1ms;
+  }
+}
+
+/* ── Home: songs as picture discs ─────────────────────────────────────
+   No boxes. A song is its disc, a title and one dim line; sections are divided by one hairline. */
+
+.recordDisc {
+  --disc-tilt-x: 16deg;
+  --disc-tilt-y: -18deg;
+  --disc-turn: 0deg;
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  perspective: 900px;
+  pointer-events: none;
+}
+
+.recordDiscShadow {
+  position: absolute;
+  inset: 6% 2% -8% 10%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, oklch(0 0 0 / 0.34), oklch(0 0 0 / 0.14) 55%, transparent);
+  transform: scaleY(0.82);
+  transition: opacity var(--motion-duration-slow) var(--motion-ease-out);
+}
+
+.recordDiscBody {
+  position: absolute;
+  inset: 0;
+  transform: rotateX(var(--disc-tilt-x)) rotateY(var(--disc-tilt-y)) rotate(var(--disc-turn));
+  transform-style: preserve-3d;
+  transition: transform 620ms var(--motion-ease-out);
   will-change: transform;
 }
 
-.selectionTile::after {
+/* The edge of the disc: the same circle a little behind the face, seen only when it lies tilted. */
+.recordDiscRim {
   position: absolute;
   inset: 0;
-  border: 1px solid color-mix(in oklch, var(--primary) 32%, transparent);
-  border-radius: inherit;
-  content: "";
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--motion-duration-base) var(--motion-ease-out);
+  border-radius: 50%;
+  background: linear-gradient(120deg, oklch(0.86 0.004 128), oklch(0.56 0.006 128) 60%, oklch(0.74 0.004 128));
+  transform: translateZ(-5px);
 }
 
-.selectionTile:hover::after {
-  opacity: 1;
-}
-
-.selectionTile:hover {
-  border-color: color-mix(in oklch, var(--primary) 38%, var(--border));
-}
-
-.selectionActions {
+.recordDiscFace {
   position: absolute;
-  right: 10px;
-  bottom: 10px;
-  left: 10px;
-  z-index: 12;
-  padding: 8px;
-  border: 1px solid color-mix(in oklch, white 14%, transparent);
-  border-radius: var(--radius-lg);
-  background: color-mix(in oklch, black 62%, transparent);
-  box-shadow: var(--shadow-sm);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(8px);
-  transition:
-    opacity var(--motion-duration-base) var(--motion-ease-out),
-    transform var(--motion-duration-base) var(--springen-ease);
-  /* flat */
+  inset: 0;
+  overflow: hidden;
+  border-radius: 50%;
+  background: oklch(0.2 0.012 135);
+  /* closest-side keeps the stops on the circle: 100 % is the disc's edge */
+  -webkit-mask-image: radial-gradient(closest-side, transparent 0 11%, #000 11.6%);
+  mask-image: radial-gradient(closest-side, transparent 0 11%, #000 11.6%);
 }
 
-.selectionTile:hover .selectionActions,
-.selectionTile:focus-within .selectionActions {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(0);
-}
-
-.selectionTrashButton {
+.recordDiscArt {
   position: absolute;
-  top: 10px;
-  right: 10px;
-  z-index: 14;
+  inset: 0;
   display: grid;
-  width: 34px;
-  height: 34px;
   place-items: center;
+  background: linear-gradient(
+    135deg,
+    color-mix(in oklch, var(--secondary) 80%, black),
+    color-mix(in oklch, var(--primary) 46%, black)
+  );
+}
+
+/* The letters sit on the upper half, clear of the hub, like a label printed on the disc. */
+.recordDiscInitials {
+  position: absolute;
+  top: 17%;
+  right: 0;
+  left: 0;
+  color: oklch(1 0 0 / 0.62);
+  font-size: clamp(1.125rem, 2.6vw, 2.25rem);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  text-align: center;
+}
+
+.recordDiscArt img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 240ms var(--motion-ease-out);
+}
+
+.recordDisc[data-loaded="true"] .recordDiscArt img {
+  opacity: 1;
+}
+
+/* Printed on top of the picture: the clear hub with its rings, the outer edge, and a fixed light. */
+.recordDiscSheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(
+      closest-side,
+      transparent 0 11.6%,
+      oklch(0.98 0 0 / 0.92) 11.6% 13%,
+      oklch(0.78 0.004 128 / 0.8) 13% 24%,
+      oklch(0.98 0 0 / 0.7) 24% 25%,
+      oklch(0.9 0.004 128 / 0.4) 25% 34%,
+      oklch(0 0 0 / 0.26) 34% 34.8%,
+      transparent 34.8% 97.4%,
+      oklch(1 0 0 / 0.5) 97.4% 98.4%,
+      oklch(0.82 0.004 128 / 0.9) 98.4%
+    ),
+    conic-gradient(
+      from 28deg,
+      transparent 0deg,
+      oklch(1 0 0 / 0.2) 22deg,
+      transparent 52deg,
+      transparent 180deg,
+      oklch(1 0 0 / 0.13) 204deg,
+      transparent 236deg
+    );
+}
+
+@keyframes recordDiscSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Pointed at: the disc turns to face you and plays. The light stays where it is. */
+.shelfDiscPlay:not(:disabled):hover .recordDiscBody,
+.shelfDiscPlay:not(:disabled):focus-visible .recordDiscBody,
+.heroRecord[data-enabled="true"]:hover .recordDiscBody,
+.heroRecordDisc:not(:disabled):focus-visible .recordDiscBody {
+  transform: rotateX(0deg) rotateY(0deg) rotate(var(--disc-turn)) scale(1.04);
+}
+
+.shelfDiscPlay:not(:disabled):hover .recordDiscArt,
+.shelfDiscPlay:not(:disabled):focus-visible .recordDiscArt,
+.heroRecord[data-enabled="true"]:hover .recordDiscArt,
+.heroRecordDisc:not(:disabled):focus-visible .recordDiscArt {
+  animation: recordDiscSpin 5.4s linear infinite;
+}
+
+.shelfDiscPlay:active .recordDiscBody,
+.heroRecordDisc:active .recordDiscBody {
+  transition-duration: var(--motion-duration-fast);
+  transform: rotateX(0deg) rotateY(0deg) rotate(var(--disc-turn)) scale(0.97);
+}
+
+/* The song to go on with: text on the left, a large disc that runs off the right edge. */
+.heroRecord {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(220px, 34vw, 400px);
+  align-items: center;
+  gap: clamp(20px, 4vw, 56px);
+}
+
+.heroRecordText {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.heroRecordTitle {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: clamp(1.5rem, 3vw, 2.375rem);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.16;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.heroRecordNote {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--type-body);
+}
+
+.heroRecordKeys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+
+.heroRecordDisc {
+  display: block;
+  width: 118%;
   padding: 0;
-  border: 1px solid color-mix(in oklch, var(--destructive) 48%, transparent);
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklch, black 58%, transparent);
-  color: color-mix(in oklch, var(--destructive) 78%, white);
-  opacity: 0;
-  transform: scale(0.92);
-  transition:
-    opacity var(--motion-duration-fast) var(--motion-ease-out),
-    transform var(--motion-duration-fast) var(--springen-ease),
-    background-color var(--motion-duration-fast) var(--motion-ease-out),
-    color var(--motion-duration-fast) var(--motion-ease-out);
-  /* flat */
+  border: 0;
+  background: none;
+  cursor: pointer;
 }
 
-.selectionTile:hover .selectionTrashButton,
-.selectionTile:focus-within .selectionTrashButton {
-  opacity: 1;
-  transform: scale(1);
+.heroRecordDisc:disabled {
+  cursor: default;
 }
 
-.selectionTrashButton:hover,
-.selectionTrashButton:focus-visible {
-  background: var(--destructive);
-  color: var(--destructive-foreground);
+.heroRecordDisc:focus-visible,
+.shelfDiscPlay:focus-visible {
+  outline: none;
 }
 
-.selectionPlayBadge {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  z-index: 8;
+.recordShelf {
   display: grid;
-  width: 44px;
-  height: 44px;
-  place-items: center;
-  border: 1px solid color-mix(in oklch, white 20%, transparent);
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklch, black 44%, transparent);
-  color: white;
-  box-shadow: var(--shadow-sm);
-  opacity: 0;
-  transform: translate(-50%, -50%) scale(0.9);
-  transition:
-    opacity var(--motion-duration-base) var(--motion-ease-out),
-    transform var(--motion-duration-base) var(--springen-ease);
-  /* flat */
+  gap: 22px;
 }
 
-.selectionTile:hover .selectionPlayBadge,
-.selectionTile:focus-within .selectionPlayBadge {
+.recordShelfHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--type-caption);
+}
+
+.recordShelfGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 40px clamp(20px, 3vw, 40px);
+}
+
+.shelfDisc {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.shelfDisc[data-disabled="true"] .recordDisc {
+  opacity: 0.5;
+}
+
+.shelfDiscPlay {
+  display: block;
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.shelfDiscPlay:disabled {
+  cursor: default;
+}
+
+.shelfDiscTitle {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: var(--type-title);
+  font-weight: 600;
+  line-height: 1.34;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* One line under the title: a note about the song, or the two keys once the song is pointed at. */
+.shelfDiscLine {
+  position: relative;
+  min-height: 20px;
+  color: var(--muted-foreground);
+  font-size: var(--type-label);
+  line-height: 20px;
+}
+
+.shelfDiscNote {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.shelfDiscKeys {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 14px;
+  opacity: 0;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.shelfDiscKeys button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  cursor: pointer;
+  transition: color var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.shelfDiscKeys button:hover,
+.shelfDiscKeys button:focus-visible {
+  outline: none;
+  color: var(--foreground);
+}
+
+.shelfDiscKeys button[data-danger="true"]:hover,
+.shelfDiscKeys button[data-danger="true"]:focus-visible {
+  color: var(--destructive);
+}
+
+.shelfDisc:hover .shelfDiscKeys,
+.shelfDisc:focus-within .shelfDiscKeys {
   opacity: 1;
-  transform: translate(-50%, -50%) scale(1);
+}
+
+.shelfDisc:hover .shelfDiscNote,
+.shelfDisc:focus-within .shelfDiscNote {
+  opacity: 0;
+}
+
+@media (hover: none) {
+  .shelfDiscKeys {
+    position: static;
+    opacity: 1;
+  }
+  .shelfDiscNote:empty {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .heroRecord {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .heroRecordDisc {
+    width: min(100%, 320px);
+    order: -1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recordDiscBody {
+    transition-duration: 1ms;
+  }
+  .shelfDiscPlay:not(:disabled):hover .recordDiscArt,
+  .shelfDiscPlay:not(:disabled):focus-visible .recordDiscArt,
+  .heroRecord[data-enabled="true"]:hover .recordDiscArt,
+  .heroRecordDisc:not(:disabled):focus-visible .recordDiscArt {
+    animation: none;
+  }
 }
 
 /* ── Codrops-inspired line hover (demo 4 south fill) ─────────────────── */
@@ -2384,7 +2962,7 @@ button.uiKey::after {
 .roomInstrumentNext {
   margin: 10px 0 0;
   font-family: var(--font-family-sans);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   font-weight: 600;
   letter-spacing: 0.02em;
   color: color-mix(in oklch, var(--room-panel) 72%, transparent);
@@ -2413,7 +2991,7 @@ button.uiKey::after {
 .roomInstrumentSelectedMeta {
   margin: 8px 0 0;
   font-family: var(--font-family-sans);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   font-weight: 500;
   letter-spacing: 0;
   color: color-mix(in oklch, var(--room-panel-fg) 72%, transparent);
@@ -2508,7 +3086,7 @@ button.uiKey::after {
 
 .resourceListCardIndex {
   font-family: var(--font-family-mono);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   font-weight: 500;
   color: color-mix(in oklch, currentColor 55%, transparent);
   font-variant-numeric: tabular-nums;
@@ -2565,8 +3143,8 @@ button.resourceListCardMain:active {
   background: color-mix(in oklch, currentColor 8%, transparent);
   color: color-mix(in oklch, currentColor 72%, transparent);
   font-family: var(--font-family-sans);
-  font-size: 0.64rem;
-  font-weight: 650;
+  font-size: var(--type-micro);
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
 }
@@ -2599,7 +3177,7 @@ button.resourceListCardMain:active {
 }
 
 .resourceListCardMetadata {
-  font-size: 0.68rem;
+  font-size: var(--type-caption);
   font-weight: 400;
   letter-spacing: 0;
   color: color-mix(in oklch, currentColor 55%, transparent);
@@ -2716,7 +3294,7 @@ button.resourceListCardMain:active {
 .roomQrCode--empty {
   display: grid;
   place-items: center;
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -2790,7 +3368,7 @@ button.resourceListCardMain:active {
   background: var(--room-ink);
   color: var(--room-panel);
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   font-weight: 700;
   letter-spacing: 0.06em;
 }
@@ -2798,7 +3376,7 @@ button.resourceListCardMain:active {
 .karaokeSceneDockNowTitle {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 0.95rem;
+  font-size: var(--type-title);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -2810,7 +3388,7 @@ button.resourceListCardMain:active {
 .karaokeSceneDockNowMeta {
   margin: 4px 0 0;
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--type-caption);
   font-weight: 500;
   letter-spacing: 0.1em;
   color: color-mix(in oklch, var(--room-panel-fg) 70%, transparent);
@@ -2820,36 +3398,6 @@ button.resourceListCardMain:active {
   white-space: nowrap;
 }
 
-
-.albumHoloCard {
-  position: relative;
-  overflow: hidden;
-  background: linear-gradient(
-    135deg,
-    color-mix(in oklch, var(--card) 55%, black),
-    color-mix(in oklch, var(--background) 88%, black) 55%,
-    color-mix(in oklch, var(--primary) 32%, black)
-  );
-  pointer-events: none;
-}
-
-.albumHoloCard canvas {
-  display: block;
-  width: 100% !important;
-  height: 100% !important;
-}
-
-.albumHoloCard::after {
-  position: absolute;
-  inset: 0;
-  content: "";
-  background:
-    radial-gradient(circle at 25% 18%, rgba(255, 255, 255, 0.18), transparent 24%),
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.52));
-  mix-blend-mode: screen;
-  opacity: 0.38;
-  pointer-events: none;
-}
 
 .floatingDock:hover .floatingDockTip,
 .floatingDock:focus-within .floatingDockTip {
@@ -2927,7 +3475,7 @@ button.resourceListCardMain:active {
   min-height: 28px;
   color: rgba(255, 255, 255, 0.62);
   font-size: clamp(20px, 2.5vw, 34px);
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .karaokeLyricLine {
@@ -3300,7 +3848,7 @@ button.resourceListCardMain:active {
   background: color-mix(in oklch, black 82%, transparent);
   color: white;
   font-family: var(--font-family-mono);
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 700;
   line-height: 1;
   opacity: 0;
@@ -3350,7 +3898,7 @@ button.resourceListCardMain:active {
 }
 
 .roomQuickVolumeLabel {
-  font-size: 10px;
+  font-size: var(--type-micro);
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--color-ktv-text-muted, var(--muted-foreground));
@@ -3487,7 +4035,7 @@ h1 {
 
 h2 {
   margin-bottom: 0;
-  font-size: 14px;
+  font-size: var(--type-body);
   letter-spacing: 0;
 }
 
@@ -3571,7 +4119,7 @@ select:focus-visible {
 
 .introSplashKicker {
   margin: 0;
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -3597,7 +4145,7 @@ select:focus-visible {
 
 .introSplashSubtitle {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: var(--type-title);
   font-weight: 500;
   line-height: 1.45;
   color: var(--muted-foreground);
@@ -3614,7 +4162,7 @@ select:focus-visible {
 
 .introSplashHint {
   margin: 8px 0 0;
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   font-weight: 500;
   color: var(--color-text-faint);
 }
@@ -3660,7 +4208,7 @@ select:focus-visible {
   overflow: hidden;
   color: var(--foreground);
   font-size: 1.12rem;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3669,7 +4217,7 @@ select:focus-visible {
 .packageCurrentMain p {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.82rem;
+  font-size: var(--type-body-sm);
   font-weight: 500;
   line-height: 1.45;
 }
@@ -3757,15 +4305,15 @@ select:focus-visible {
 .karaokeReviewStatus strong {
   display: block;
   color: var(--foreground);
-  font-size: 0.84rem;
-  font-weight: 650;
+  font-size: var(--type-body);
+  font-weight: 600;
 }
 
 .karaokeReviewStatus span {
   display: block;
   margin-top: 3px;
   color: var(--muted-foreground);
-  font-size: 0.74rem;
+  font-size: var(--type-label);
   font-weight: 500;
   line-height: 1.45;
 }
@@ -3793,7 +4341,7 @@ select:focus-visible {
 
 .karaokeReviewBindingLabel {
   color: var(--muted-foreground);
-  font-size: 0.68rem;
+  font-size: var(--type-caption);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -3802,8 +4350,8 @@ select:focus-visible {
 .karaokeReviewBindingValue {
   overflow: hidden;
   color: var(--foreground);
-  font-size: 0.82rem;
-  font-weight: 650;
+  font-size: var(--type-body-sm);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3823,7 +4371,7 @@ select:focus-visible {
   margin: 0;
   overflow: hidden;
   color: color-mix(in oklch, var(--foreground) 42%, transparent);
-  font-size: 0.82rem;
+  font-size: var(--type-body-sm);
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3833,7 +4381,7 @@ select:focus-visible {
   margin: 0;
   color: var(--foreground);
   font-size: clamp(1.35rem, 2.6vw, 1.75rem);
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.2;
 }
 
@@ -3879,14 +4427,14 @@ select:focus-visible {
 .karaokeReviewLineTime {
   color: var(--muted-foreground);
   font-family: var(--font-family-mono);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .karaokeReviewLineText {
   overflow: hidden;
-  font-size: 0.84rem;
+  font-size: var(--type-body);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3896,7 +4444,7 @@ select:focus-visible {
   margin: 0;
   padding: 14px 10px;
   color: var(--muted-foreground);
-  font-size: 0.82rem;
+  font-size: var(--type-body-sm);
   font-weight: 500;
 }
 
@@ -3973,7 +4521,7 @@ select:focus-visible {
   min-width: 42px;
   color: color-mix(in oklch, var(--panel-dark-fg) 68%, transparent);
   font-family: var(--font-family-mono);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -4111,7 +4659,7 @@ select:focus-visible {
   max-width: 700px;
   margin: 0;
   font-size: clamp(2.25rem, 5.4vw, 4.3rem);
-  font-weight: 560;
+  font-weight: 500;
   line-height: 1.02;
   letter-spacing: -0.04em;
   text-wrap: balance;
@@ -4126,7 +4674,7 @@ select:focus-visible {
   max-width: 640px;
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.95rem;
+  font-size: var(--type-title);
   line-height: 1.7;
 }
 
@@ -4167,7 +4715,7 @@ select:focus-visible {
   box-shadow: none;
   color: var(--panel-dark-fg);
   font-size: clamp(1rem, 2vw, 1.22rem);
-  font-weight: 450;
+  font-weight: 400;
   outline: none;
 }
 
@@ -4186,8 +4734,8 @@ select:focus-visible {
   min-height: 48px;
   border: 0;
   font-family: var(--font-family-sans);
-  font-size: 0.78rem;
-  font-weight: 650;
+  font-size: var(--type-body-sm);
+  font-weight: 600;
   letter-spacing: 0;
   transition: transform 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out);
 }
@@ -4252,15 +4800,15 @@ select:focus-visible {
 .importPlanSummary strong {
   display: block;
   color: var(--foreground);
-  font-size: 0.86rem;
-  font-weight: 650;
+  font-size: var(--type-body);
+  font-weight: 600;
 }
 
 .importPlanSummary p {
   margin: 3px 0 0;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4279,7 +4827,7 @@ select:focus-visible {
   background: transparent;
   color: var(--foreground);
   font-family: var(--font-family-sans);
-  font-size: 0.74rem;
+  font-size: var(--type-label);
   font-weight: 600;
   letter-spacing: 0;
   transition: transform 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out);
@@ -4313,7 +4861,7 @@ select:focus-visible {
 .importOptionGroup > span {
   color: var(--muted-foreground);
   font-family: var(--font-family-sans);
-  font-size: 0.7rem;
+  font-size: var(--type-caption);
   font-weight: 600;
   letter-spacing: 0;
 }
@@ -4333,7 +4881,7 @@ select:focus-visible {
   border-top: 1px solid var(--rule);
   padding: 12px 20px;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--type-label);
 }
 
 .importComposer > [role="status"] {
@@ -4354,8 +4902,8 @@ select:focus-visible {
 .importCached p {
   margin: 0;
   color: var(--foreground);
-  font-size: 0.78rem;
-  font-weight: 550;
+  font-size: var(--type-body-sm);
+  font-weight: 500;
 }
 
 @media (max-width: 760px) {
@@ -4521,7 +5069,7 @@ select:focus-visible {
 .roomStageNow > span {
   color: color-mix(in oklch, var(--room-panel) 62%, transparent);
   font-family: var(--font-family-sans);
-  font-size: 0.66rem;
+  font-size: var(--type-caption);
   font-weight: 600;
   letter-spacing: 0;
 }
@@ -4543,7 +5091,7 @@ select:focus-visible {
   overflow: hidden;
   color: rgba(255, 255, 255, 0.52);
   font-family: var(--font-family-sans);
-  font-size: 0.68rem;
+  font-size: var(--type-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4605,7 +5153,7 @@ select:focus-visible {
 
 .roomRecordingCountdown > span {
   color: color-mix(in oklch, var(--room-panel) 58%, transparent);
-  font-size: 0.7rem;
+  font-size: var(--type-caption);
   font-weight: 600;
 }
 
@@ -4613,7 +5161,7 @@ select:focus-visible {
   font-family: var(--font-mono);
   font-size: clamp(3.5rem, 9vw, 6.5rem);
   font-variant-numeric: tabular-nums;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1;
 }
 
@@ -4624,7 +5172,7 @@ select:focus-visible {
   padding: 0 14px;
   background: color-mix(in oklch, var(--room-panel) 10%, transparent);
   color: var(--room-panel);
-  font-size: 0.68rem;
+  font-size: var(--type-caption);
   transition: transform 140ms var(--motion-ease-out), background-color 140ms var(--motion-ease-out);
 }
 
@@ -4662,7 +5210,7 @@ select:focus-visible {
 
 .roomRecordingLive > strong {
   font-family: var(--font-mono);
-  font-size: 0.64rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
@@ -4687,7 +5235,7 @@ select:focus-visible {
 .roomStageLyrics .roomLyricContext {
   color: rgba(255, 255, 255, 0.46);
   font-size: clamp(17px, 2vw, 27px);
-  font-weight: 520;
+  font-weight: 500;
 }
 
 .roomStageLyrics .karaokeLyricLine {
@@ -4788,7 +5336,7 @@ select:focus-visible {
   min-width: 44px;
   color: color-mix(in oklch, var(--room-panel) 52%, transparent);
   font-family: var(--font-mono);
-  font-size: 0.64rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -4815,7 +5363,7 @@ select:focus-visible {
   color: color-mix(in oklch, var(--room-panel) 84%, white);
   cursor: pointer;
   font-family: var(--font-mono);
-  font-size: 0.64rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   transition: transform 140ms var(--motion-ease-out), background-color 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out);
@@ -4855,14 +5403,14 @@ select:focus-visible {
   color: var(--room-panel);
   cursor: pointer;
   font-family: var(--font-family-sans);
-  font-size: 0.72rem;
-  font-weight: 650;
+  font-size: var(--type-label);
+  font-weight: 600;
   transition: background-color 140ms var(--motion-ease-out), transform 140ms var(--motion-ease-out);
   user-select: none;
 }
 
 .roomToolTrigger--text {
-  font-size: 0.76rem;
+  font-size: var(--type-label);
   letter-spacing: -0.02em;
 }
 
@@ -4941,7 +5489,7 @@ select:focus-visible {
 
 .roomToolPanelHeader strong {
   color: var(--room-panel);
-  font-size: 0.8rem;
+  font-size: var(--type-body-sm);
   font-weight: 600;
 }
 
@@ -4949,7 +5497,7 @@ select:focus-visible {
 .roomPopoverLabel {
   color: color-mix(in oklch, var(--room-panel) 54%, transparent);
   font-family: var(--font-family-sans);
-  font-size: 0.66rem;
+  font-size: var(--type-caption);
   font-weight: 600;
   letter-spacing: 0;
 }
@@ -4988,7 +5536,7 @@ select:focus-visible {
 
 .roomRecordingLibraryIntro strong {
   color: color-mix(in oklch, var(--room-panel) 84%, white);
-  font-size: 0.71rem;
+  font-size: var(--type-caption);
   font-weight: 600;
 }
 
@@ -4996,7 +5544,7 @@ select:focus-visible {
   overflow: hidden;
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
   font-family: var(--font-mono);
-  font-size: 0.59rem;
+  font-size: var(--type-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5014,7 +5562,7 @@ select:focus-visible {
   padding: 0 10px;
   background: color-mix(in oklch, var(--room-panel) 8%, transparent);
   color: color-mix(in oklch, var(--room-panel) 76%, white);
-  font-size: 0.65rem;
+  font-size: var(--type-micro);
   font-weight: 600;
   transition: background-color 140ms var(--motion-ease-out), color 140ms var(--motion-ease-out), transform 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out);
 }
@@ -5023,7 +5571,7 @@ select:focus-visible {
   margin: 0;
   padding: 16px 14px;
   color: color-mix(in oklch, var(--room-panel) 58%, transparent);
-  font-size: 0.68rem;
+  font-size: var(--type-caption);
   line-height: 1.5;
 }
 
@@ -5045,7 +5593,7 @@ select:focus-visible {
 
 .roomRecordingEmpty strong {
   color: color-mix(in oklch, var(--room-panel) 82%, white);
-  font-size: 0.76rem;
+  font-size: var(--type-label);
   font-weight: 600;
 }
 
@@ -5053,7 +5601,7 @@ select:focus-visible {
   max-width: 280px;
   margin: 0;
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
-  font-size: 0.66rem;
+  font-size: var(--type-caption);
   line-height: 1.5;
 }
 
@@ -5088,7 +5636,7 @@ select:focus-visible {
 .roomRecordingIndex {
   color: color-mix(in oklch, var(--room-panel) 38%, transparent);
   font-family: var(--font-mono);
-  font-size: 0.6rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -5108,14 +5656,14 @@ select:focus-visible {
 
 .roomRecordingItemMain strong {
   color: color-mix(in oklch, var(--room-panel) 90%, white);
-  font-size: 0.74rem;
+  font-size: var(--type-label);
   font-weight: 600;
 }
 
 .roomRecordingItemMain span {
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
   font-family: var(--font-mono);
-  font-size: 0.59rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
 }
 
@@ -5171,14 +5719,14 @@ select:focus-visible {
 
 .roomRecordingCalibration strong {
   color: color-mix(in oklch, var(--room-panel) 76%, white);
-  font-size: 0.65rem;
+  font-size: var(--type-micro);
   font-weight: 600;
 }
 
 .roomRecordingCalibration span {
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
   font-family: var(--font-mono);
-  font-size: 0.59rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
 }
 
@@ -5199,7 +5747,7 @@ select:focus-visible {
   padding: 0 10px;
   background: color-mix(in oklch, var(--room-panel) 8%, transparent);
   color: color-mix(in oklch, var(--room-panel) 72%, white);
-  font-size: 0.62rem;
+  font-size: var(--type-micro);
   font-weight: 600;
   transition: background-color 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out), transform 140ms var(--motion-ease-out);
 }
@@ -5236,7 +5784,7 @@ select:focus-visible {
   padding: 0 9px;
   background: color-mix(in oklch, var(--room-panel) 5%, transparent);
   color: color-mix(in oklch, var(--room-panel) 84%, white);
-  font-size: 0.66rem;
+  font-size: var(--type-caption);
 }
 
 .roomRecordingRename button,
@@ -5247,7 +5795,7 @@ select:focus-visible {
   padding: 0 10px;
   background: color-mix(in oklch, var(--room-panel) 8%, transparent);
   color: color-mix(in oklch, var(--room-panel) 72%, white);
-  font-size: 0.62rem;
+  font-size: var(--type-micro);
   font-weight: 600;
   transition: background-color 140ms var(--motion-ease-out), color 140ms var(--motion-ease-out), transform 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out);
 }
@@ -5274,13 +5822,13 @@ select:focus-visible {
 .roomRecordingMixGrid span,
 .roomRecordingExportRow span {
   color: color-mix(in oklch, var(--room-panel) 54%, transparent);
-  font-size: 0.62rem;
+  font-size: var(--type-micro);
 }
 
 .roomRecordingMixGrid strong {
   color: color-mix(in oklch, var(--room-panel) 72%, white);
   font-family: var(--font-mono);
-  font-size: 0.59rem;
+  font-size: var(--type-micro);
   font-weight: 500;
 }
 
@@ -5353,7 +5901,7 @@ select:focus-visible {
 .roomMixerRow > span {
   overflow: hidden;
   color: color-mix(in oklch, var(--room-panel) 78%, transparent);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5371,7 +5919,7 @@ select:focus-visible {
 .roomMixerRow output {
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
   font-family: var(--font-mono);
-  font-size: 0.62rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -5387,7 +5935,7 @@ select:focus-visible {
 .roomStylePreview > span {
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
   font-family: var(--font-family-sans);
-  font-size: 0.64rem;
+  font-size: var(--type-micro);
   letter-spacing: 0;
 }
 
@@ -5417,7 +5965,7 @@ select:focus-visible {
   padding: 0 10px;
   background: color-mix(in oklch, var(--room-panel) 5%, transparent);
   color: color-mix(in oklch, var(--room-panel) 70%, transparent);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   text-align: left;
   transition: transform 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out);
 }
@@ -5455,14 +6003,14 @@ select:focus-visible {
 
 .roomQueueItem strong {
   color: var(--room-panel);
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   font-weight: 600;
 }
 
 .roomQueueItem span {
   margin-top: 2px;
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
-  font-size: 0.62rem;
+  font-size: var(--type-micro);
 }
 
 .roomQueueItem > div:last-child {
@@ -5492,15 +6040,15 @@ select:focus-visible {
 
 .roomSongItem > span {
   font-family: var(--font-mono);
-  font-size: 0.62rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
 }
 
 .roomSongItem > strong {
   min-width: 0;
   overflow: hidden;
-  font-size: 0.74rem;
-  font-weight: 560;
+  font-size: var(--type-label);
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5538,7 +6086,7 @@ select:focus-visible {
   align-items: center;
   gap: 7px;
   color: color-mix(in oklch, var(--room-panel) 88%, white);
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   font-weight: 600;
 }
 
@@ -5546,7 +6094,7 @@ select:focus-visible {
 .roomMicOption > div > span {
   overflow: hidden;
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
-  font-size: 0.64rem;
+  font-size: var(--type-micro);
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5563,7 +6111,7 @@ select:focus-visible {
   padding: 0 10px;
   background: color-mix(in oklch, var(--room-panel) 7%, transparent);
   color: color-mix(in oklch, var(--room-panel) 68%, transparent);
-  font-size: 0.68rem;
+  font-size: var(--type-caption);
   font-weight: 600;
   transition: background-color 140ms var(--motion-ease-out), color 140ms var(--motion-ease-out), transform 140ms var(--motion-ease-out);
 }
@@ -5581,7 +6129,7 @@ select:focus-visible {
   padding-inline: 10px;
   background: color-mix(in oklch, var(--room-panel) 5%, transparent);
   color: color-mix(in oklch, var(--room-panel) 84%, white);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
 }
 
 .roomMicLevel {
@@ -5591,7 +6139,7 @@ select:focus-visible {
 
 .roomMicLevel > span {
   color: color-mix(in oklch, var(--room-panel) 52%, transparent);
-  font-size: 0.64rem;
+  font-size: var(--type-micro);
   font-weight: 500;
 }
 
@@ -5605,7 +6153,7 @@ select:focus-visible {
 .roomMicLevel small {
   color: color-mix(in oklch, var(--room-panel) 42%, transparent);
   font-family: var(--font-mono);
-  font-size: 0.56rem;
+  font-size: var(--type-micro);
   font-weight: 500;
 }
 
@@ -5692,7 +6240,7 @@ select:focus-visible {
 .roomSettingsField > span {
   color: color-mix(in oklch, var(--room-panel) 54%, transparent);
   font-family: var(--font-family-sans);
-  font-size: 0.66rem;
+  font-size: var(--type-caption);
   letter-spacing: 0;
 }
 
@@ -5722,7 +6270,7 @@ select:focus-visible {
   padding: 0 8px;
   background: transparent;
   color: color-mix(in oklch, var(--room-panel) 76%, transparent);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   text-align: left;
   transition: transform 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out);
 }
@@ -5730,7 +6278,7 @@ select:focus-visible {
 .roomStageMenu button > span {
   overflow: hidden;
   color: color-mix(in oklch, var(--room-panel) 42%, transparent);
-  font-size: 0.62rem;
+  font-size: var(--type-micro);
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5739,7 +6287,7 @@ select:focus-visible {
 .roomSettingsNotice {
   margin: 0;
   color: color-mix(in oklch, var(--room-panel) 52%, transparent);
-  font-size: 0.68rem;
+  font-size: var(--type-caption);
   line-height: 1.5;
 }
 
@@ -5796,14 +6344,14 @@ select:focus-visible {
 
 .roomEditorHeader strong {
   color: var(--room-panel);
-  font-size: 0.86rem;
+  font-size: var(--type-body);
 }
 
 .roomEditorHeader span,
 .roomEditorFooter > span {
   overflow: hidden;
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
-  font-size: 0.64rem;
+  font-size: var(--type-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5835,7 +6383,7 @@ select:focus-visible {
   border-bottom: 1px solid color-mix(in oklch, var(--room-panel) 12%, transparent);
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
   font-family: var(--font-mono);
-  font-size: 0.62rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
 }
 
@@ -5883,14 +6431,14 @@ select:focus-visible {
 
 .roomEditorCues button > span {
   font-family: var(--font-mono);
-  font-size: 0.6rem;
+  font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
 }
 
 .roomEditorCues button > strong {
   overflow: hidden;
-  font-size: 0.68rem;
-  font-weight: 540;
+  font-size: var(--type-caption);
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5898,7 +6446,7 @@ select:focus-visible {
 .roomEditorCues > p {
   margin: 12px;
   color: color-mix(in oklch, var(--room-panel) 48%, transparent);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
 }
 
 .roomEditorBody textarea,
@@ -5911,7 +6459,7 @@ select:focus-visible {
   background: color-mix(in oklch, black 18%, transparent);
   color: var(--room-panel);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--type-label);
   line-height: 1.7;
   outline: none;
 }
@@ -5927,7 +6475,7 @@ select:focus-visible {
   padding: 0 14px;
   background: transparent;
   color: var(--room-panel);
-  font-size: 0.7rem;
+  font-size: var(--type-caption);
   transition: transform 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out);
 }
 
@@ -6080,6 +6628,239 @@ select:focus-visible {
   .roomStyleGrid button,
   .roomStageMenu button,
   .roomEditor button {
+    transition-duration: 1ms;
+  }
+}
+
+/* Stage picture: a shader in place of the MV. */
+.roomStageFallback[data-shader] {
+  display: block;
+  background: var(--room-ink);
+}
+
+.roomStageShader {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Lyric colour: what the sung part fills with. White keeps each effect's own fill. */
+.roomLyrics[data-color="accent"] .karaokeLyricLine,
+.roomStylePreview[data-color="accent"] { --lyric-fill: var(--ktv-accent); }
+.roomLyrics[data-color="sage"] .karaokeLyricLine,
+.roomStylePreview[data-color="sage"] { --lyric-fill: #a9b5a0; }
+.roomLyrics[data-color="blue"] .karaokeLyricLine,
+.roomStylePreview[data-color="blue"] { --lyric-fill: #7fb0d6; }
+.roomLyrics[data-color="amber"] .karaokeLyricLine,
+.roomStylePreview[data-color="amber"] { --lyric-fill: #e6be5a; }
+.roomStylePreview[data-color]:not([data-color="white"]) .stageStylePreview { color: var(--lyric-fill); }
+
+.roomColorDot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  background: #ffffff;
+}
+.roomColorDot[data-color="accent"] { background: var(--ktv-accent); }
+.roomColorDot[data-color="sage"] { background: #a9b5a0; }
+.roomColorDot[data-color="blue"] { background: #7fb0d6; }
+.roomColorDot[data-color="amber"] { background: #e6be5a; }
+
+/* Room: skip a long intro, and count the singer in after a long silence. */
+.roomSkipIntro {
+  position: absolute;
+  right: clamp(24px, 3vw, 34px);
+  bottom: clamp(24px, 3vw, 34px);
+  z-index: 7;
+  min-height: 34px;
+  border: 1px solid color-mix(in oklch, var(--room-panel) 18%, transparent);
+  border-radius: var(--radius-pill);
+  padding: 0 16px;
+  background: color-mix(in oklch, var(--room-ink-elevated) 88%, transparent);
+  color: var(--room-panel);
+  font-size: var(--type-label);
+  font-weight: 600;
+  transition: transform 140ms var(--motion-ease-out), background-color 140ms var(--motion-ease-out);
+}
+
+.roomSkipIntro:hover {
+  background: color-mix(in oklch, var(--room-ink-elevated) 70%, var(--room-panel));
+}
+
+.roomSkipIntro:active {
+  transform: scale(0.97);
+}
+
+.roomCountIn {
+  display: inline-flex;
+  gap: 0.5em;
+  align-items: center;
+  height: 1em;
+}
+
+.roomCountIn > i {
+  width: 0.42em;
+  height: 0.42em;
+  border-radius: 50%;
+  background: var(--lyric-fill, var(--accent));
+}
+
+/* Room mixer: key change. */
+.roomKeyStepper {
+  display: grid;
+  grid-template-columns: 32px 1fr 32px;
+  align-items: center;
+}
+
+.roomKeyStepper > strong {
+  color: var(--room-panel);
+  font-family: var(--font-mono);
+  font-size: var(--type-body-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  text-align: center;
+}
+
+.roomMixerRow--key button {
+  font-size: var(--type-title);
+}
+
+.roomMixerRow button:disabled {
+  opacity: 0.35;
+}
+
+/* Home and Room lobby: once there are songs, the songs are the first screen, not the introduction. */
+.appShell[data-has-library="true"][data-workspace-mode="home"] .studioHeroBand,
+.appShell[data-has-workspace][data-workspace-mode="karaoke"] .studioHeroBand {
+  min-height: 0;
+  padding-top: 28px;
+  padding-bottom: 24px;
+}
+
+.appShell[data-has-library="true"][data-workspace-mode="home"] .brandHeroTitle {
+  font-size: clamp(22px, 2.6vw, 30px);
+  letter-spacing: -0.025em;
+}
+
+.appShell[data-has-library="true"][data-workspace-mode="home"] .brandHeroLead {
+  display: none;
+}
+
+/* Home with songs: no introduction at all. The page opens on the record to go on with; Add and
+   Room are in the nav capsule. */
+.appShell[data-has-library="true"][data-workspace-mode="home"] .studioHeroBand {
+  display: none;
+}
+
+.appShell[data-has-library="true"][data-workspace-mode="home"] .studioDeck {
+  padding-top: 20px;
+  border-top: 0;
+}
+
+/* Add: the composer is focused on arrival, so its focus mark is a hairline, not the accent ring. */
+.importComposerInput:focus-visible {
+  outline: none;
+}
+
+.importComposerField:focus-within {
+  box-shadow: inset 0 -1px 0 color-mix(in oklch, var(--panel-dark-fg) 55%, transparent);
+}
+
+/* Room: the Text Style panel as a short list. One row a setting; a switch, swatches or one strip
+   of segments instead of a grid of filled buttons. */
+.roomStyleList {
+  display: grid;
+  gap: 14px;
+}
+.roomStyleList section {
+  display: grid;
+  gap: 6px;
+}
+.roomStyleList .roomStylePreview {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+}
+.roomStyleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+}
+.roomSegments {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  border: 1px solid color-mix(in oklch, var(--room-panel) 16%, transparent);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.roomSegments button {
+  min-width: 0;
+  height: 28px;
+  border: 0;
+  border-left: 1px solid color-mix(in oklch, var(--room-panel) 16%, transparent);
+  padding: 0 4px;
+  overflow: hidden;
+  background: transparent;
+  color: color-mix(in oklch, var(--room-panel) 56%, transparent);
+  font-size: var(--type-caption);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 140ms var(--motion-ease-out), color 140ms var(--motion-ease-out);
+}
+.roomSegments button:first-child {
+  border-left: 0;
+}
+.roomSegments button[data-selected="true"] {
+  background: color-mix(in oklch, var(--room-panel) 14%, transparent);
+  color: var(--room-panel);
+  font-weight: 600;
+}
+.roomSegments button:disabled {
+  opacity: 0.35;
+}
+.roomSwatches {
+  display: flex;
+  gap: 10px;
+}
+.roomSwatches button {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  padding: 0;
+  background: #ffffff;
+  outline: 1px solid transparent;
+  outline-offset: 3px;
+  transition: outline-color 140ms var(--motion-ease-out);
+}
+.roomSwatches button[data-color="accent"] { background: var(--ktv-accent); }
+.roomSwatches button[data-color="sage"] { background: #a9b5a0; }
+.roomSwatches button[data-color="blue"] { background: #7fb0d6; }
+.roomSwatches button[data-color="amber"] { background: #e6be5a; }
+.roomSwatches button[data-selected="true"] {
+  outline-color: color-mix(in oklch, var(--room-panel) 80%, transparent);
+}
+.roomSegments button:focus-visible,
+.roomSwatches button:focus-visible {
+  outline: 1px solid var(--room-panel);
+  outline-offset: -1px;
+}
+.roomSwatches button:focus-visible {
+  outline-offset: 3px;
+}
+@media (hover: hover) {
+  .roomSegments button:hover:enabled:not([data-selected="true"]) {
+    color: var(--room-panel);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .roomSegments button,
+  .roomSwatches button {
     transition-duration: 1ms;
   }
 }

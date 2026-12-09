@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+  ArtistSongs,
   AudioWorkflowApi,
   JobFailedEvent,
   JobLog,
@@ -75,6 +76,9 @@ const api: AudioWorkflowApi = {
     ipcRenderer.invoke("metadata:prefetch", input) as Promise<UrlMetadataPreview | null>,
   resolveStreamUrl: (input: string) =>
     ipcRenderer.invoke("stream:resolve", input) as Promise<string | null>,
+  mediaSearch: (query, opts) =>
+    ipcRenderer.invoke("media:search", query, opts?.appendKaraoke ?? false, opts?.page ?? 1) as Promise<YoutubeSearchResult[]>,
+  artistSongs: (query) => ipcRenderer.invoke("artist:songs", query) as Promise<ArtistSongs | null>,
   getRoomStatus: () => ipcRenderer.invoke("room:status"),
   enqueueRoomSong: (input, title, requestedBy) => ipcRenderer.invoke("room:enqueue", input, title, requestedBy),
   startRoomQueueItem: (itemId) => ipcRenderer.invoke("room:start-item", itemId),

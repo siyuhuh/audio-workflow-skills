@@ -107,7 +107,9 @@ export function seedBundledSeparator(bundleDirPath: string, targetDir: string): 
     return 0;
   }
   for (const entry of entries) {
-    if (!MODEL_EXTENSIONS.has(path.extname(entry).toLowerCase()) && !MODEL_METADATA.has(entry)) {
+    const ext = path.extname(entry).toLowerCase();
+    // Roformer weights need the `.yaml` that sits next to them.
+    if (!MODEL_EXTENSIONS.has(ext) && ext !== ".yaml" && !MODEL_METADATA.has(entry)) {
       continue;
     }
     const src = path.join(bundleDirPath, entry);

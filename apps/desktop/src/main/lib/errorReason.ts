@@ -27,6 +27,14 @@ const REASON_RULES: ReasonRule[] = [
     patterns: [/bundled runtime is incomplete/i]
   },
   {
+    // YouTube answers too many requests from one network with 429, and yt-dlp then ends with
+    // "Sign in to confirm you're not a bot". Signing in is not the cure: the block lifts by
+    // itself, so this is a wait, not a cookies problem.
+    reason: "rate_limited",
+    actionId: "waitAndRetry",
+    patterns: [/http error 429[\s\S]*sign in to confirm/i, /sign in to confirm[\s\S]*http error 429/i]
+  },
+  {
     reason: "auth_required",
     actionId: "openAdvancedCookies",
     patterns: [

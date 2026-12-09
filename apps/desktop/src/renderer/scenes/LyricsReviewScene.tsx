@@ -17,6 +17,11 @@ interface LyricsReviewSceneProps {
   onCueSeek?: (cue: Cue) => void;
   onEnterKaraoke: () => void;
   onOpenFolder: () => void;
+  /** Opens the video page the song came from; absent for a local file. */
+  onOpenOriginal?: () => void;
+  /** Makes the backing track; absent when the song has one. */
+  onCreateBacking?: () => void;
+  creatingBacking?: boolean;
   onScriptChange: (content: string) => void;
   onSave: () => void;
 }
@@ -32,6 +37,9 @@ export function LyricsReviewScene({
   onCueSeek,
   onEnterKaraoke,
   onOpenFolder,
+  onOpenOriginal,
+  onCreateBacking,
+  creatingBacking = false,
   onScriptChange,
   onSave
 }: LyricsReviewSceneProps) {
@@ -47,7 +55,15 @@ export function LyricsReviewScene({
         </div>
         <div className="flex flex-wrap gap-2">
           <Button onClick={onBack}>{t("common:actions.back")}</Button>
-          <Button onClick={onOpenFolder}>{t("package:openFolder")}</Button>
+          {onCreateBacking ? (
+            <Button variant="ghost" onClick={onCreateBacking} disabled={creatingBacking}>
+              {creatingBacking ? t("package:splitRunning") : t("package:splitVocals")}
+            </Button>
+          ) : null}
+          {onOpenOriginal ? (
+            <Button variant="ghost" onClick={onOpenOriginal}>{t("package:openOriginal")}</Button>
+          ) : null}
+          <Button variant="ghost" onClick={onOpenFolder}>{t("package:openFolder")}</Button>
           <Button variant="primary" onClick={onEnterKaraoke} disabled={!selectedSubtitlePath}>
             {t("package:saveAndEnter")}
           </Button>

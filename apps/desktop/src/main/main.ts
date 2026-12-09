@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, protocol, session, sh
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import path from "node:path";
@@ -29,12 +29,18 @@ import type {
   SavedJobHistory,
   UpdateRecordingMixRequest,
   UrlMetadataPreview,
+  MediaSearchSource,
   UserSettings,
   YoutubeSearchResult
 } from "../shared/types.js";
 import type { JobEvent } from "../shared/job-events.js";
 import { classifyError } from "./lib/errorReason.js";
 import { loadRoomQueue, saveRoomQueue } from "./lib/roomQueueStore.js";
+import { comparableMediaId, scanDiskSongs } from "./lib/diskSongs.js";
+import { coverContentType, songCover } from "./lib/songCover.js";
+import { remoteRoomPage } from "./lib/remotePage.js";
+import { MEDIA_SEARCH_PAGE_SIZE, mergeMediaSearchResults, normalizeSearchSources } from "../shared/mediaSearch.js";
+import { artistSongs } from "./lib/artistSongs.js";
 import { JobRetryStore } from "./lib/jobRetryStore.js";
 import { partialPlaybackAssets } from "./lib/partialPlayback.js";
 import { prefetchUrlMetadata } from "./lib/urlMetadata.js";
@@ -55,6 +61,7 @@ import type { PackageSourceKey } from "../shared/package-manifest.js";
 import {
   cleanupCorruptDownloads,
   detectUvrModelsRoot,
+  keepBackingModelIn,
   pickPreferredSeparatorModel,
   syncUvrShadowFolder,
   vocalflowManagedSeparatorDir,
@@ -85,7 +92,8 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
   accentColor: "ink",
   hfToken: null,
   hfEndpoint: null,
-  separatorModelDir: null
+  separatorModelDir: null,
+  searchSources: ["youtube", "bilibili"]
 };
 let userSettings: UserSettings = { ...DEFAULT_USER_SETTINGS };
 let webApiServer: Server | null = null;
@@ -196,7 +204,9 @@ protocol.registerSchemesAsPrivileged([
       standard: true,
       secure: true,
       stream: true,
-      supportFetchAPI: true
+      supportFetchAPI: true,
+      // Lets the app's own pages read the sound (key change, stage visuals). See streamMediaFile.
+      corsEnabled: true
     }
   }
 ]);
@@ -301,7 +311,10 @@ app.whenReady().then(() => {
     "/usr/bin"
   ].join(path.delimiter);
 
-  loadSavedHistory();
+  // The library loads after the window is up; see openOutputFolders.
+  historyReady = openOutputFolders()
+    .then(loadSavedHistory)
+    .catch((error) => console.warn("[history] Failed to load the library:", error));
   loadUserSettings();
   try {
     roomQueue = loadRoomQueue(path.join(app.getPath("userData"), "room-queue.json"));
@@ -438,7 +451,8 @@ function registerIpcHandlers(): void {
     return createMediaUrl(safePath);
   });
 
-  ipcMain.handle("history:list", () => {
+  ipcMain.handle("history:list", async () => {
+    await historyReady;
     savedHistory = dedupeHistoryEntries(savedHistory.map(refreshHistoryEntry));
     writeHistoryFile();
     const history = historyWithBundledSamples();
@@ -499,6 +513,14 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("bilibili:search", (_event, query: string, appendKaraoke: boolean) => {
     return runBilibiliSearch(String(query ?? ""), Boolean(appendKaraoke));
+  });
+
+  ipcMain.handle("media:search", (_event, query: string, appendKaraoke: boolean, page: number) => {
+    return runSourcesSearch(String(query ?? ""), Boolean(appendKaraoke), searchPage(page));
+  });
+
+  ipcMain.handle("artist:songs", (_event, query: string) => {
+    return artistSongs(String(query ?? ""));
   });
 
   ipcMain.handle("metadata:prefetch", async (_event, input: string): Promise<UrlMetadataPreview | null> => {
@@ -585,12 +607,12 @@ function registerIpcHandlers(): void {
 function loadUserSettings(): void {
   try {
     if (!existsSync(userSettingsFilePath())) {
-      userSettings = { ...DEFAULT_USER_SETTINGS };
+      userSettings = { ...DEFAULT_USER_SETTINGS, searchSources: defaultSearchSources() };
       return;
     }
     const raw = readFileSync(userSettingsFilePath(), "utf-8");
     const parsed = JSON.parse(raw) as Partial<UserSettings>;
-    userSettings = mergeUserSettings({ ...DEFAULT_USER_SETTINGS }, parsed);
+    userSettings = mergeUserSettings({ ...DEFAULT_USER_SETTINGS, searchSources: defaultSearchSources() }, parsed);
     // Persist back if `mergeUserSettings` rejected any field (malformed
     // hfToken / hfEndpoint, etc.). Otherwise the bad on-disk value stays
     // forever, and a future code change that doesn't sanitize on load
@@ -715,7 +737,8 @@ function detectAndLinkUvr(): UvrDetectionPayload {
     currentSeparatorModelDir: userSettings.separatorModelDir,
     preferredModel: userSettings.separatorModelDir
       ? pickPreferredSeparatorModel(userSettings.separatorModelDir)
-      : null
+      : null,
+    keepBackingAvailable: keepBackingModelIn(userSettings.separatorModelDir) !== null
   };
 }
 
@@ -752,6 +775,20 @@ function writeUserSettings(): void {
 
 function userSettingsFilePath(): string {
   return path.join(app.getPath("userData"), "settings.json");
+}
+
+/**
+ * The sources of a first start. YouTube cannot be reached from mainland China without help, and a
+ * search that waits for it is slow, so there Bilibili is asked alone until the user adds YouTube.
+ */
+function defaultSearchSources(): MediaSearchSource[] {
+  let region = "";
+  try {
+    region = app.getLocaleCountryCode();
+  } catch {
+    region = "";
+  }
+  return region.toUpperCase() === "CN" ? ["bilibili"] : ["youtube", "bilibili"];
 }
 
 function mergeUserSettings(current: UserSettings, patch: Partial<UserSettings> | null | undefined): UserSettings {
@@ -814,6 +851,10 @@ function mergeUserSettings(current: UserSettings, patch: Partial<UserSettings> |
       const trimmed = dir.trim();
       next.separatorModelDir = trimmed.length > 0 ? trimmed : null;
     }
+  }
+  if ("searchSources" in patch) {
+    // An empty or unknown choice keeps the current one: a search needs somewhere to look.
+    next.searchSources = normalizeSearchSources(patch.searchSources, current.searchSources);
   }
   return next;
 }
@@ -1268,10 +1309,16 @@ function assertRoomAccess(request: IncomingMessage, url: URL, body?: { token?: s
   }
 }
 
-function enqueueRoomSong(input: string, title: string, requestedBy: string): RoomStatus {
+function enqueueRoomSong(input: string, title: string, requestedBy: string): RoomStatus & { alreadyQueued?: boolean } {
   const safeInput = input.trim();
   if (!safeInput) {
     throw new Error("Song URL or input is required.");
+  }
+  // A song that is waiting or being made is not put on the list a second time; the caller is told
+  // so. One that failed, or has been made already, can be asked for again.
+  const wanted = normalizeSourceUrl(safeInput);
+  if (roomQueue.some((entry) => (entry.status === "queued" || entry.status === "running") && normalizeSourceUrl(entry.input) === wanted)) {
+    return { ...roomStatus(), alreadyQueued: true };
   }
   const safeTitle = title.trim() || shortTitleFromInput(safeInput);
   commitRoomQueue([
@@ -1375,212 +1422,6 @@ function broadcastRoomStatus(): void {
   }
 }
 
-function remoteRoomHtml(): string {
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VocalFlow Remote</title>
-  <style>
-    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    body { margin: 0; min-height: 100vh; background: oklch(0.2303 0.0125 264.2926); color: oklch(0.9219 0 0); }
-    main { width: min(720px, calc(100% - 28px)); margin: 0 auto; padding: 22px 0 36px; display: grid; gap: 18px; }
-    h1, h2, p { margin: 0; }
-    .card { border: 1px solid oklch(0.3867 0 0); border-radius: 8px; padding: 16px; background: oklch(0.3210 0.0078 223.6661); box-shadow: 0 1px 3px 0px hsl(0 0% 0% / 0.10), 0 1px 2px -1px hsl(0 0% 0% / 0.10); }
-    .muted { color: oklch(0.7155 0 0); font-size: 14px; line-height: 1.45; }
-    label { display: grid; gap: 6px; font-size: 13px; color: oklch(0.7155 0 0); font-weight: 500; }
-    input { min-height: 44px; border: 1px solid oklch(0.3867 0 0); border-radius: 6px; padding: 0 12px; background: oklch(0.2303 0.0125 264.2926); color: oklch(0.9219 0 0); font: inherit; }
-    input:focus-visible { outline: 2px solid color-mix(in oklch, oklch(0.7395 0.2268 142.8504) 58%, transparent); outline-offset: 2px; border-color: oklch(0.7395 0.2268 142.8504); }
-    button { min-height: 42px; border: 0; border-radius: 6px; padding: 0 16px; font-weight: 500; background: oklch(0.7395 0.2268 142.8504); color: #000; }
-    button.secondary { background: oklch(0.7395 0.2268 142.8504); color: #000; border: 1px solid oklch(0.3867 0 0); }
-    button:disabled { opacity: .5; }
-    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
-    .row > label { flex: 1 1 220px; }
-    .status { color: oklch(0.8148 0.0819 225.7537); font-size: 13px; min-height: 18px; }
-    .results, .queue { list-style: none; display: grid; gap: 10px; padding: 0; margin: 12px 0 0; }
-    li { border: 1px solid oklch(0.3867 0 0); border-radius: 8px; padding: 12px; background: oklch(0.3210 0.0078 223.6661); }
-    .title { font-weight: 600; line-height: 1.3; }
-    .sub { color: oklch(0.7155 0 0); font-size: 12px; margin-top: 4px; }
-    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-    input { min-width: 0; font-size: 16px; box-sizing: border-box; }
-    input[type="radio"] { min-height: auto; accent-color: #70da67; }
-    summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
-    button, summary { touch-action: manipulation; }
-  </style>
-</head>
-<body>
-  <main>
-    <section class="card">
-      <h1>VocalFlow Remote</h1>
-      <button id="language" type="button" lang="en">English</button>
-      <p class="muted" data-i18n="intro"></p>
-      <p id="status" class="status" role="status" aria-live="polite"></p>
-    </section>
-
-    <section class="card">
-      <h2 data-i18n="find"></h2>
-      <div class="row" style="margin-top: 12px;">
-        <label style="display:flex;align-items:center;gap:8px;"><input type="radio" name="platform" value="youtube" checked /> YouTube</label>
-        <label style="display:flex;align-items:center;gap:8px;"><input type="radio" name="platform" value="bilibili" /> Bilibili</label>
-      </div>
-      <form id="searchForm" class="row" style="margin-top: 12px;">
-        <label><span data-i18n="keywords"></span><input id="query" type="search" enterkeyhint="search" maxlength="200" required /></label>
-        <button id="search" type="submit" data-i18n="search"></button>
-      </form>
-      <ul id="results" class="results"></ul>
-    </section>
-
-    <section class="card">
-      <label><span data-i18n="name"></span><input id="name" autocomplete="name" maxlength="80" /></label>
-      <details>
-        <summary data-i18n="paste"></summary>
-        <form id="directForm" class="row">
-          <label><span data-i18n="url"></span><input id="directUrl" type="url" inputmode="url" placeholder="https://…" required /></label>
-          <button id="addDirect" type="submit" data-i18n="add"></button>
-        </form>
-      </details>
-    </section>
-
-    <section class="card">
-      <h2 data-i18n="queue"></h2>
-      <ul id="queue" class="queue"></ul>
-    </section>
-  </main>
-  <script>
-    const token = new URLSearchParams(location.search).get("token") || "";
-    const statusEl = document.getElementById("status");
-    const queueEl = document.getElementById("queue");
-    const resultsEl = document.getElementById("results");
-    const nameEl = document.getElementById("name");
-    const directUrlEl = document.getElementById("directUrl");
-    const queryEl = document.getElementById("query");
-    function stored(key) { try { return localStorage.getItem(key) || ""; } catch { return ""; } }
-    function save(key, value) { try { localStorage.setItem(key, value); } catch {} }
-    let language = stored("vocalflow-remote-language") === "en" ? "en" : "zh";
-    const copy = {
-      zh: { intro: "搜索歌曲，一键加入队列，由电脑准备伴奏。手机和电脑需连接同一 Wi-Fi。", find: "搜索点歌", keywords: "歌名或歌手", search: "搜索", name: "你的昵称（选填）", guest: "访客", paste: "已有视频链接？粘贴点歌", url: "YouTube / Bilibili 链接", add: "加入队列", queue: "点歌队列", connecting: "正在连接…", connected: "已连接房间", searching: "正在搜索…", pick: "选择歌曲加入队列", empty: "没有找到结果，试试其他关键词或切换平台。", added: "已加入队列", failed: "点歌失败，请重试。", searchFailed: "搜索失败，请重试或切换平台。", disconnected: "连接中断，请检查 Wi-Fi 或重新扫码。", queueEmpty: "还没有人点歌，搜索你想唱的第一首吧。", by: "点歌人", queued: "等待准备", running: "正在准备", done: "已完成", preparing: "正在准备", ready: "已就绪", playing: "正在播放", error: "失败" },
-      en: { intro: "Find a song and add it to the queue. Your desktop prepares the backing. Keep both devices on the same Wi-Fi.", find: "Find a song", keywords: "Song or artist", search: "Search", name: "Your name (optional)", guest: "Guest", paste: "Have a video link? Paste it here", url: "YouTube / Bilibili URL", add: "Add to queue", queue: "Room queue", connecting: "Connecting…", connected: "Connected to room", searching: "Searching…", pick: "Pick a song to add", empty: "No results. Try another keyword or platform.", added: "Added to queue", failed: "Could not add song. Please retry.", searchFailed: "Search failed. Retry or switch platforms.", disconnected: "Disconnected. Check Wi-Fi or scan again.", queueEmpty: "No songs yet. Search for your first song.", by: "Requested by", queued: "Queued", running: "Preparing", done: "Done", preparing: "Preparing", ready: "Ready", playing: "Playing", error: "Failed" }
-    };
-    const t = key => copy[language][key] || key;
-    let statusKey = "connecting";
-    let latestQueue = { queue: [] };
-    function setStatus(key) { statusKey = key; statusEl.textContent = t(key); }
-    function applyLanguage() {
-      document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
-      document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
-      document.getElementById("language").textContent = language === "zh" ? "English" : "中文";
-      queryEl.placeholder = t("keywords");
-      nameEl.placeholder = t("guest");
-      setStatus(statusKey);
-      renderQueue(latestQueue);
-    }
-    document.getElementById("language").addEventListener("click", () => {
-      language = language === "zh" ? "en" : "zh";
-      save("vocalflow-remote-language", language);
-      applyLanguage();
-    });
-    const savedName = stored("vocalflow-remote-name");
-    nameEl.value = savedName;
-    nameEl.addEventListener("change", () => save("vocalflow-remote-name", nameEl.value.trim()));
-
-    async function post(path, body) {
-      const response = await fetch(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-vocalflow-room-token": token },
-        body: JSON.stringify({ token, ...body })
-      });
-      if (!response.ok) throw new Error(await response.text());
-      return response.json();
-    }
-
-    function who() { return nameEl.value.trim() || t("guest"); }
-    function escapeHtml(value) {
-      return String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-    }
-
-    async function enqueue(input, title) {
-      await post("/api/room/enqueue", { input, title, requestedBy: who() });
-      setStatus("added");
-    }
-
-    document.getElementById("directForm").addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const button = document.getElementById("addDirect");
-      if (button.disabled) return;
-      button.disabled = true;
-      try {
-        const value = directUrlEl.value.trim();
-        if (!value) return;
-        await enqueue(value, value);
-        directUrlEl.value = "";
-      } catch (error) {
-        setStatus("failed");
-      } finally { button.disabled = false; }
-    });
-
-    document.getElementById("searchForm").addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const button = document.getElementById("search");
-      if (button.disabled) return;
-      const query = queryEl.value.trim();
-      if (!query) return;
-      button.disabled = true;
-      resultsEl.innerHTML = "";
-      setStatus("searching");
-      try {
-        const platform = document.querySelector('input[name="platform"]:checked')?.value || "youtube";
-        const endpoint = platform === "bilibili" ? "/api/bilibili-search" : "/api/youtube-search";
-        const results = await post(endpoint, { query, appendKaraoke: false });
-        setStatus(results.length ? "pick" : "empty");
-        resultsEl.innerHTML = results.map(row => \`
-          <li>
-            <div class="title">\${escapeHtml(row.title)}</div>
-            <div class="sub">\${escapeHtml(row.channel || "")} \${escapeHtml(row.durationLabel || "")}</div>
-            <div class="actions">
-              <button type="button" data-i18n="add" data-url="\${escapeHtml(row.url)}" data-title="\${escapeHtml(row.title)}">\${t("add")}</button>
-            </div>
-          </li>\`).join("");
-      } catch (error) {
-        setStatus("searchFailed");
-      } finally { button.disabled = false; }
-    });
-
-    resultsEl.addEventListener("click", async (event) => {
-      const button = event.target.closest("button[data-url]");
-      if (!button || button.disabled) return;
-      button.disabled = true;
-      try {
-        await enqueue(button.dataset.url, button.dataset.title);
-        button.dataset.i18n = "added";
-        button.textContent = t("added");
-      } catch (error) {
-        button.disabled = false;
-        setStatus("failed");
-      }
-    });
-
-    function renderQueue(status) {
-      latestQueue = status;
-      const items = status.queue || [];
-      queueEl.innerHTML = items.length ? items.map((item, index) => \`
-        <li>
-          <div class="title">\${index + 1}. \${escapeHtml(item.title)}</div>
-          <div class="sub">\${t("by")} \${escapeHtml(item.requestedBy)} · \${escapeHtml(t(item.status === "failed" ? "error" : item.status))}</div>
-        </li>\`).join("") : '<li class="sub">' + t("queueEmpty") + '</li>';
-    }
-
-    applyLanguage();
-    const events = new EventSource("/api/room/events?token=" + encodeURIComponent(token));
-    events.onopen = () => setStatus("connected");
-    events.addEventListener("room", (event) => renderQueue(JSON.parse(event.data)));
-    events.onerror = () => setStatus("disconnected");
-    fetch("/api/room/status?token=" + encodeURIComponent(token)).then(r => { if (!r.ok) throw new Error("Room unavailable"); return r.json(); }).then(renderQueue).catch(() => setStatus("disconnected"));
-  </script>
-</body>
-</html>`;
-}
-
 async function handleWebApiRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
   setCorsHeaders(response);
   if (request.method === "OPTIONS") {
@@ -1598,7 +1439,7 @@ async function handleWebApiRequest(request: IncomingMessage, response: ServerRes
         ...corsHeaders(),
         "Content-Type": "text/html; charset=utf-8"
       });
-      response.end(remoteRoomHtml());
+      response.end(remoteRoomPage);
       return;
     }
 
@@ -1625,6 +1466,7 @@ async function handleWebApiRequest(request: IncomingMessage, response: ServerRes
     }
 
     if (request.method === "GET" && pathname === "/api/history") {
+      await historyReady;
       savedHistory = dedupeHistoryEntries(savedHistory.map(refreshHistoryEntry));
       writeHistoryFile();
       const history = historyWithBundledSamples();
@@ -1649,6 +1491,24 @@ async function handleWebApiRequest(request: IncomingMessage, response: ServerRes
       }
       const safePath = assertKnownReviewFile(targetPath, mediaExtensions);
       sendHttpMediaFile(safePath, request, response);
+      return;
+    }
+
+    if (request.method === "GET" && pathname === "/api/cover") {
+      // A song's cover picture, by the video id; fetched once and kept in the app's data folder.
+      const bytes = await songCover(path.join(app.getPath("userData"), "covers"), url.searchParams.get("id") ?? "");
+      if (!bytes) {
+        sendText(response, 404, "No cover.");
+        return;
+      }
+      // Readable from any page: the picture is a public one, and the library reads its colour off it.
+      response.writeHead(200, {
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "public, max-age=604800",
+        "Content-Length": String(bytes.byteLength),
+        "Content-Type": coverContentType(bytes)
+      });
+      response.end(bytes);
       return;
     }
 
@@ -1754,6 +1614,29 @@ async function handleWebApiRequest(request: IncomingMessage, response: ServerRes
       const { targetPath } = await readJsonBody<{ targetPath: string }>(request);
       const safePath = assertKnownReviewFile(targetPath, mediaExtensions);
       sendJson(response, { url: createWebMediaUrl(safePath) });
+      return;
+    }
+
+    if (pathname === "/api/media-search") {
+      // Both platforms at once, ranked by the rule Studio's own search uses. For the phone page.
+      const { query, appendKaraoke, page } = await readJsonBody<{ query?: string; appendKaraoke?: boolean; page?: number }>(request);
+      const q = String(query ?? "").trim();
+      if (!q) {
+        sendText(response, 400, "Search query is empty.");
+        return;
+      }
+      if (q.length > MEDIA_SEARCH_MAX_QUERY_CHARS) {
+        sendText(response, 400, `Search query is too long (max ${MEDIA_SEARCH_MAX_QUERY_CHARS} characters).`);
+        return;
+      }
+      sendJson(response, await runSourcesSearch(q, Boolean(appendKaraoke), searchPage(page)));
+      return;
+    }
+
+    if (pathname === "/api/artist-songs") {
+      // The songs of the artist the text names, for a list above the search results; `null` otherwise.
+      const { query } = await readJsonBody<{ query?: string }>(request);
+      sendJson(response, await artistSongs(String(query ?? "")));
       return;
     }
 
@@ -2010,6 +1893,13 @@ function registerBilibiliMediaHeaders(): void {
   });
 }
 
+/**
+ * Sent only with answers on the app's own media scheme, which nothing outside this app can
+ * request. A media element that asks with `crossOrigin` may then hand its sound to Web Audio;
+ * without this the sound goes silent there. The local HTTP API keeps its own, narrow CORS rule.
+ */
+const mediaReadHeaders = { "Access-Control-Allow-Origin": "*" };
+
 function streamMediaFile(filePath: string, request: Request): Response {
   const stats = statSync(filePath);
   const fileSize = stats.size;
@@ -2020,6 +1910,7 @@ function streamMediaFile(filePath: string, request: Request): Response {
     return new Response(Readable.toWeb(createReadStream(filePath)) as ReadableStream, {
       status: 200,
       headers: {
+        ...mediaReadHeaders,
         "Accept-Ranges": "bytes",
         "Content-Length": String(fileSize),
         "Content-Type": contentType
@@ -2037,6 +1928,7 @@ function streamMediaFile(filePath: string, request: Request): Response {
   return new Response(Readable.toWeb(createReadStream(filePath, { start, end })) as ReadableStream, {
     status: 206,
     headers: {
+      ...mediaReadHeaders,
       "Accept-Ranges": "bytes",
       "Content-Length": String(end - start + 1),
       "Content-Range": `bytes ${start}-${end}/${fileSize}`,
@@ -2429,8 +2321,38 @@ function sourceUrlForInput(input: string): string | null {
   return isHttpUrl(trimmed) ? trimmed : null;
 }
 
+// Settles once the library has been read from disk. Whatever lists the library waits for it.
+let historyReady: Promise<void> = Promise.resolve();
+
+/**
+ * Opens every folder the library keeps songs in, off the main thread, before anything reads them.
+ *
+ * macOS asks the user before an app first reads Downloads, Documents, Desktop or another volume,
+ * and asks again when the app's signature changes. The read waits for the answer. Loading the
+ * library reads those folders synchronously, so without this the app would show no window and
+ * answer nothing until the dialog was dealt with. A folder that is refused or gone is not an
+ * error here: the synchronous reads that follow then fail at once and are handled where they are.
+ */
+async function openOutputFolders(): Promise<void> {
+  const folders = new Set<string>([defaultDesktopOutputRoot()]);
+  try {
+    const parsed = JSON.parse(await readFile(historyFilePath(), "utf-8")) as Array<{ outputDir?: unknown }>;
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed.slice(0, 100)) {
+        if (typeof entry?.outputDir === "string" && entry.outputDir.trim()) {
+          folders.add(path.resolve(entry.outputDir.trim()));
+        }
+      }
+    }
+  } catch {
+    // No history yet, or an unreadable one: loadSavedHistory deals with it.
+  }
+  await Promise.allSettled([...folders].map((folder) => readdir(folder)));
+}
+
 function loadSavedHistory(): void {
   loadHiddenSampleIds();
+  rescanDiskSongs();
   try {
     if (!existsSync(historyFilePath())) {
       savedHistory = [];
@@ -2531,14 +2453,27 @@ function saveHistoryEntry(entry: SavedJobHistory): SavedJobHistory {
     ...savedHistory.filter((item) => item.id !== merged.id && item.id !== entry.id && (!mergedKey || historyPackageKey(item) !== mergedKey))
   ].slice(0, 100);
   writeHistoryFile();
+  rescanDiskSongs();
   rebuildKnownReviewFiles(historyWithBundledSamples());
   return merged;
 }
 
 function removeHistoryById(historyId: string): SavedJobHistory[] {
-  if (historyId.startsWith("sample:")) {
+  // Samples and songs found in the output folder are not in history.json; removing one hides it.
+  if (historyId.startsWith("sample:") || historyId.startsWith(DISK_SONG_PREFIX)) {
     hiddenSampleIds.add(historyId);
     writeHiddenSamplesFile();
+  } else {
+    // Removing a song leaves its files in the output folder. Hide them too, or the folder scan
+    // would list the song again at once.
+    const removed = savedHistory.find((entry) => entry.id === historyId);
+    const mediaIds = removed ? mediaIdsCoveredBy(removed) : [];
+    if (mediaIds.length > 0) {
+      for (const mediaId of mediaIds) {
+        hiddenSampleIds.add(`${DISK_SONG_PREFIX}${mediaId}`);
+      }
+      writeHiddenSamplesFile();
+    }
   }
 
   savedHistory = savedHistory.filter((entry) => entry.id !== historyId);
@@ -3111,7 +3046,7 @@ function loadHiddenSampleIds(): void {
       return;
     }
     const parsed = JSON.parse(readFileSync(hiddenSamplesFilePath(), "utf-8")) as string[];
-    hiddenSampleIds = new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string" && id.startsWith("sample:")) : []);
+    hiddenSampleIds = new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string" && (id.startsWith("sample:") || id.startsWith("disk:"))) : []);
   } catch {
     hiddenSampleIds = new Set();
   }
@@ -3393,7 +3328,75 @@ function normalizeSourceUrl(value: string): string {
 }
 
 function historyWithBundledSamples(): SavedJobHistory[] {
-  return dedupeHistoryEntries([...savedHistory, ...loadBundledSampleHistory()]);
+  return dedupeHistoryEntries([...savedHistory, ...unlistedDiskSongs(), ...loadBundledSampleHistory()]);
+}
+
+// Songs in the default output folder that no history entry covers. The folder is read when the
+// history loads and again when a job ends; each call only checks the result against the history.
+let diskSongHistory: SavedJobHistory[] = [];
+const DISK_SONG_PREFIX = "disk:";
+
+function rescanDiskSongs(): void {
+  try {
+    diskSongHistory = scanDiskSongs(defaultDesktopOutputRoot(), reviewExtensions)
+      .map((song): SavedJobHistory | null => {
+        const context = { input: song.sourceUrl ?? "", workflowMode: "karaoke" as const };
+        const assets = song.files.map((file) => classifyAsset(file)).filter((asset) => !isKaraokeHiddenAsset(asset));
+        const playbackBundle = buildPlaybackBundle(context, assets);
+        if (!playbackBundle.controllable) {
+          return null;
+        }
+        return {
+          id: `${DISK_SONG_PREFIX}${song.mediaId}`,
+          title: song.title,
+          input: context.input,
+          workflowMode: "karaoke",
+          createdAt: song.createdAt,
+          outputDir: song.directory,
+          generatedFiles: assets.map((asset) => asset.path),
+          assets,
+          sourceUrl: song.sourceUrl,
+          primarySubtitle: selectPrimarySubtitle(assets),
+          primaryMedia: selectPrimaryMedia(context, assets),
+          playbackBundle
+        };
+      })
+      .filter((entry): entry is SavedJobHistory => Boolean(entry));
+  } catch {
+    diskSongHistory = [];
+  }
+}
+
+function unlistedDiskSongs(): SavedJobHistory[] {
+  if (diskSongHistory.length === 0) {
+    return [];
+  }
+  const listed = new Set<string>(savedHistory.flatMap(mediaIdsCoveredBy));
+  return diskSongHistory.filter((entry) => {
+    const mediaId = comparableMediaId(entry.id.slice(DISK_SONG_PREFIX.length));
+    return (
+      !hiddenSampleIds.has(entry.id) && !hiddenSampleIds.has(`${DISK_SONG_PREFIX}${mediaId}`) && !listed.has(mediaId)
+    );
+  });
+}
+
+// The songs in the output folder that a history entry stands for, as comparable media ids.
+function mediaIdsCoveredBy(entry: SavedJobHistory): string[] {
+  const sourceId = sourceMediaIdForEntry(entry);
+  if (sourceId) {
+    // An entry made from a link is known by the link alone: old ones also list other songs' files
+    // from the folder they once shared.
+    return [comparableMediaId(sourceId)];
+  }
+  // A local file's entry is known by the id in its own files.
+  const ids = new Set<string>();
+  for (const asset of entry.assets) {
+    const mediaId = path.basename(asset.path).match(/\[([A-Za-z0-9_-]{6,20})\]/)?.[1];
+    if (mediaId) {
+      ids.add(comparableMediaId(mediaId));
+    }
+  }
+  return [...ids];
 }
 
 function loadBundledSampleHistory(): SavedJobHistory[] {
@@ -3644,7 +3647,8 @@ async function missingRuntimePackages(
 
 const YOUTUBE_SEARCH_PLACEHOLDER_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
 const MEDIA_SEARCH_MAX_QUERY_CHARS = 200;
-const MEDIA_SEARCH_MAX_RESULTS = 12;
+const MEDIA_SEARCH_MAX_RESULTS = MEDIA_SEARCH_PAGE_SIZE;
+const MEDIA_SEARCH_MAX_PAGE = 5;
 const MEDIA_SEARCH_TIMEOUT_MS = 55_000;
 
 function ytdlpSearchPlaceholderOptions(): JobOptions {
@@ -3752,7 +3756,34 @@ function parseMediaSearchStdout(stdout: string, platform: "youtube" | "bilibili"
   return results;
 }
 
-async function runMediaSearch(platform: "youtube" | "bilibili", query: string, appendKaraoke: boolean): Promise<YoutubeSearchResult[]> {
+function searchPage(value: unknown): number {
+  const page = Math.floor(Number(value));
+  return Number.isFinite(page) ? Math.min(Math.max(page, 1), MEDIA_SEARCH_MAX_PAGE) : 1;
+}
+
+/**
+ * One search over the sources chosen in Settings, joined and ranked. A source that fails is left
+ * out; the search fails only when every source did.
+ */
+async function runSourcesSearch(query: string, appendKaraoke: boolean, page = 1): Promise<YoutubeSearchResult[]> {
+  const sources = normalizeSearchSources(userSettings.searchSources, defaultSearchSources());
+  const found = await Promise.allSettled(
+    sources.map((source) =>
+      source === "youtube" ? runYoutubeSearch(query, appendKaraoke, page) : runBilibiliSearch(query, appendKaraoke, page)
+    )
+  );
+  if (found.every((batch) => batch.status === "rejected")) {
+    throw (found[0] as PromiseRejectedResult).reason;
+  }
+  return mergeMediaSearchResults(found.map((batch) => (batch.status === "fulfilled" ? batch.value : null)));
+}
+
+async function runMediaSearch(
+  platform: "youtube" | "bilibili",
+  query: string,
+  appendKaraoke: boolean,
+  page = 1
+): Promise<YoutubeSearchResult[]> {
   const trimmed = query.trim().replace(/\s+/g, " ");
   if (!trimmed) {
     throw new Error("Search query is empty.");
@@ -3772,7 +3803,8 @@ async function runMediaSearch(platform: "youtube" | "bilibili", query: string, a
   }
 
   const searchPrefix = platform === "bilibili" ? "bilisearch" : "ytsearch";
-  const searchArg = `${searchPrefix}${MEDIA_SEARCH_MAX_RESULTS}:${effective}`;
+  // yt-dlp's search has no pages: a later page asks for everything up to it and keeps the tail.
+  const searchArg = `${searchPrefix}${MEDIA_SEARCH_MAX_RESULTS * page}:${effective}`;
   const args = ["-m", "yt_dlp", ...bundledYtdlpRuntimeArgs(python), "-j", "--no-playlist", "--flat-playlist", "--socket-timeout", "20", searchArg];
 
   const stdout = await new Promise<string>((resolve, reject) => {
@@ -3806,23 +3838,23 @@ async function runMediaSearch(platform: "youtube" | "bilibili", query: string, a
     });
   });
 
-  return parseMediaSearchStdout(stdout, platform);
+  return parseMediaSearchStdout(stdout, platform).slice(MEDIA_SEARCH_MAX_RESULTS * (page - 1));
 }
 
-async function runYoutubeSearch(query: string, appendKaraoke: boolean): Promise<YoutubeSearchResult[]> {
-  return runMediaSearch("youtube", query, appendKaraoke);
+async function runYoutubeSearch(query: string, appendKaraoke: boolean, page = 1): Promise<YoutubeSearchResult[]> {
+  return runMediaSearch("youtube", query, appendKaraoke, page);
 }
 
-async function runBilibiliSearch(query: string, appendKaraoke: boolean): Promise<YoutubeSearchResult[]> {
+async function runBilibiliSearch(query: string, appendKaraoke: boolean, page = 1): Promise<YoutubeSearchResult[]> {
   try {
-    return await runBilibiliWebSearch(query, appendKaraoke);
+    return await runBilibiliWebSearch(query, appendKaraoke, page);
   } catch (error) {
     console.warn(`[bilibili-search] web API search failed; using yt-dlp fallback. ${error instanceof Error ? error.message : ""}`);
-    return runMediaSearch("bilibili", query, appendKaraoke);
+    return runMediaSearch("bilibili", query, appendKaraoke, page);
   }
 }
 
-async function runBilibiliWebSearch(query: string, appendKaraoke: boolean): Promise<YoutubeSearchResult[]> {
+async function runBilibiliWebSearch(query: string, appendKaraoke: boolean, page = 1): Promise<YoutubeSearchResult[]> {
   const trimmed = query.trim().replace(/\s+/g, " ");
   if (!trimmed) {
     throw new Error("Search query is empty.");
@@ -3835,7 +3867,7 @@ async function runBilibiliWebSearch(query: string, appendKaraoke: boolean): Prom
   const url = new URL("https://api.bilibili.com/x/web-interface/search/type");
   url.searchParams.set("search_type", "video");
   url.searchParams.set("keyword", effective);
-  url.searchParams.set("page", "1");
+  url.searchParams.set("page", String(page));
   url.searchParams.set("page_size", String(MEDIA_SEARCH_MAX_RESULTS));
 
   const buvid = `XY${randomUUID().replaceAll("-", "").toUpperCase()}`;
@@ -4336,7 +4368,10 @@ function buildAudioSubtitlesArgs(options: JobOptions): string[] {
       // no UVR), we fall through with no `--separator-model` so the CLI
       // applies its own default (and the user gets a one-shot HF download
       // as before, which is fine when network access is available).
-      const preferred = pickPreferredSeparatorModel(modelDir);
+      // "Keep backing vocals" names its own model. When that model is not
+      // in the folder the job runs with the usual one: nothing is fetched.
+      const preferred =
+        (options.keepBackingVocals ? keepBackingModelIn(modelDir) : null) ?? pickPreferredSeparatorModel(modelDir);
       if (preferred) {
         args.push("--separator-model", preferred);
       }

@@ -10,3 +10,19 @@ without separate permission.
 
 Commercial licensing is available separately for proprietary distribution,
 white-label builds, and enterprise use.
+
+## Third-party code in this repository
+
+- `apps/desktop/src/renderer/vendor/signalsmith-stretch.mjs`: [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (commit `a670068d`), Geraint Luff / Signalsmith Audio Ltd., MIT; licence text in `signalsmith-stretch.LICENSE.txt` beside it. The file is the copy from [Trinkle23897/karaoke](https://github.com/Trinkle23897/karaoke) (MIT, Jiayi Weng and contributors), which changed the upstream release in four places: inactive processing returns silence before the DSP runs, the processor reconfigures when the channel count changes, the branch that made unreachable is removed, and the embedded WASM factory is exposed as `createModule`.
+
+- `apps/desktop/src/shared/hanSimplify.ts`: a Traditional-to-Simplified character table generated from the single-character entries of `zh2Hans` in [zhconv](https://github.com/gumblex/zhconv) 1.4.3, whose conversion data comes from MediaWiki and is GPL-2.0-or-later.
+
+## Outside services the apps ask
+
+- Song lists by artist come from Apple's public iTunes Search API (`itunes.apple.com`, no account or key). The text typed into the search box is sent there to see whether it is an artist's name. Only names and song titles are read; no audio, artwork or preview comes from it.
+
+## Models shipped in the installers
+
+The installers carry model files next to the app; they are not part of the source tree.
+
+- `bs_roformer_karaoke_anvuew.ckpt` with `config_bs_roformer_karaoke_anvuew.yaml`: the karaoke BS-Roformer by [anvuew](https://huggingface.co/anvuew/karaoke_bs_roformer), whose model card states GPL-3.0. Used unchanged for the optional "keep backing vocals" separation; fetched from the [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) release and checked against a pinned SHA-256 in `apps/desktop/scripts/fetch-bundled-models.sh`.

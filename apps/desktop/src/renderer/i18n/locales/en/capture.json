@@ -37,6 +37,7 @@
       "browserCookies": "Browser cookies",
       "cookiesFile": "cookies.txt",
       "vocalSplit": "Create backing",
+      "keepBackingVocals": "Keep backing vocals (much slower)",
       "localFallback": "Local fallback",
       "keepRawVtt": "Keep raw VTT",
       "playableAudioAuto": "Playable audio auto",
@@ -83,10 +84,10 @@
     "youtube": "YouTube",
     "bilibili": "Bilibili",
     "placeholder": "Artist, song title, or keywords",
-    "unifiedHint": "Looks like a song name — searching YouTube and Bilibili together.",
+    "unifiedHint": "Looks like a song or an artist. Searching {{sources}}.",
     "resultsTitle": "Search results",
-    "resultsHint": "YouTube + Bilibili · clips under {{minutes}} min ranked first",
-    "searchingBoth": "Searching YouTube and Bilibili…",
+    "resultsHint": "{{sources}} · songs first, nothing over {{minutes}} minutes",
+    "searchingBoth": "Searching {{sources}}…",
     "appendKaraoke": "Backing version",
     "splitVocalsDefault": "Create backing",
     "karaokeSplitWarning": "Karaoke uploads often already remove the lead vocal. Creating backing again may not improve the result; turn off backing bias when you need the original vocal for transcription.",
@@ -96,7 +97,13 @@
     "openInBrowser": "Open in browser",
     "noResults": "No videos matched. Try different keywords.",
     "failed": "{{platform}} search failed.",
-    "failedBoth": "YouTube and Bilibili search both failed."
+    "failedBoth": "The search failed.",
+    "more": "More results",
+    "loadingMore": "Finding more…",
+    "noMore": "No more results",
+    "artistSongs": "Songs by {{artist}}",
+    "artistAll": "All {{count}}",
+    "artistFewer": "Fewer"
   },
   "stages": {
     "prepare": "Prepare",
@@ -148,7 +155,7 @@
     },
     "rateLimited": {
       "title": "Rate limited",
-      "body": "Wait a few minutes before retrying, or try a different language."
+      "body": "The site is limiting requests from this network for now. It usually lifts by itself within minutes to an hour or two, and no sign-in is needed. Songs already in your library still play."
     },
     "hfRateLimited": {
       "title": "HuggingFace rate limit",

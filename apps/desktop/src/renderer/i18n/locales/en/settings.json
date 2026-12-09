@@ -61,5 +61,10 @@
     "autoBadge": "Auto-linked from UVR ({{count}})",
     "autoBody": "Linked {{count}} model file(s) from your Ultimate Vocal Remover install. The desktop will pass {{model}} to audio-separator so the run stays offline.",
     "helpLink": "About Ultimate Vocal Remover"
+  },
+  "searchSources": {
+    "title": "Search sources",
+    "description": "The video sites a song search asks. YouTube is usually unreachable in mainland China, so Bilibili alone is the default there.",
+    "keepOne": "Keep at least one source"
   }
 }

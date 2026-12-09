@@ -1,12 +1,9 @@
-import { useState } from "react";
-import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import type { SavedJobHistory } from "../../shared/types";
-import { cn } from "../lib/cn";
 import { Button } from "./ui/Button";
 import { Eyebrow } from "./ui/Eyebrow";
 import { Icon } from "./ui/Icon";
-import { AlbumHoloCard } from "./visual/AlbumHoloCard";
+import { RecordDisc } from "./visual/RecordDisc";
 
 interface FeaturedPackageCardProps {
   entry: SavedJobHistory;
@@ -16,10 +13,12 @@ interface FeaturedPackageCardProps {
   onDelete: () => void;
   title: string;
   canEnter: boolean;
-  coverUrl: string | null;
+  /** The picture from the song's video page. */
+  coverImage: string | null;
   playbackSummary: string;
 }
 
+/** The song to go on with: a large disc that runs off the page, its title, and the one primary key. */
 export function FeaturedPackageCard({
   entry: _entry,
   variant,
@@ -28,61 +27,40 @@ export function FeaturedPackageCard({
   onDelete,
   title,
   canEnter,
-  coverUrl,
+  coverImage,
   playbackSummary
 }: FeaturedPackageCardProps) {
   const { t } = useTranslation();
-  const [focused, setFocused] = useState(false);
   const eyebrowKey = variant === "continue" ? "library:continueHeader" : "library:sampleHeader";
   const enterLabel =
     variant === "continue" ? t("common:actions.enterKaraoke") : t("common:actions.tryInKaraoke");
 
   return (
-    <motion.article
-      data-variant={variant}
-      data-enabled={canEnter}
-      onMouseEnter={() => setFocused(true)}
-      onMouseLeave={() => setFocused(false)}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
-      whileHover={canEnter ? { y: -10, scale: 1.01 } : undefined}
-      transition={{ type: "spring", stiffness: 420, damping: 30, mass: 0.8 }}
-      className={cn(
-        "selectionTile group relative grid gap-4 overflow-hidden rounded-lg border border-border bg-card/82 p-3 shadow-md backdrop-blur-md sm:grid-cols-[minmax(240px,360px)_minmax(0,1fr)]",
-        variant === "sample" && "border-primary bg-gradient-to-b from-accent-soft to-card"
-      )}
-    >
-      <button
-        type="button"
-        onClick={onDelete}
-        aria-label={t("common:actions.remove")}
-        className="selectionTrashButton"
-      >
-        <Icon name="trash" />
-      </button>
-
-      <div className="relative grid aspect-[16/10] min-h-[210px] place-items-stretch overflow-hidden rounded-lg bg-background">
-        <AlbumHoloCard title={title} coverUrl={coverUrl} active={focused} className="absolute inset-0" />
-        <span className="selectionPlayBadge">
-          <Icon name="play" />
-        </span>
-      </div>
-
-      <div className="grid content-center gap-2">
+    <article className="heroRecord" data-variant={variant} data-enabled={canEnter}>
+      <div className="heroRecordText">
         <Eyebrow>{t(eyebrowKey)}</Eyebrow>
-        <h2 className="m-0 text-2xl font-semibold leading-snug text-foreground">{title}</h2>
-        <p className="m-0 text-sm font-medium text-muted-foreground">{playbackSummary}</p>
-        <div className="selectionActions flex flex-wrap items-center gap-2">
+        <h2 className="heroRecordTitle" title={title}>
+          {title}
+        </h2>
+        {canEnter ? null : <p className="heroRecordNote">{playbackSummary}</p>}
+        <div className="heroRecordKeys">
           <Button variant="primary" onClick={onEnter} disabled={!canEnter} className="gap-2">
             <Icon name="mic" />
             {enterLabel}
           </Button>
-          <Button onClick={onOpen} className="gap-2">
-            <Icon name="folder" />
-            {t("library:editPackage")}
-          </Button>
+          <Button onClick={onOpen}>{t("library:editPackage")}</Button>
+          <Button onClick={onDelete}>{t("common:actions.remove")}</Button>
         </div>
       </div>
-    </motion.article>
+      <button
+        type="button"
+        className="heroRecordDisc"
+        disabled={!canEnter}
+        onClick={onEnter}
+        aria-label={`${enterLabel}: ${title}`}
+      >
+        <RecordDisc title={title} imageUrl={coverImage} />
+      </button>
+    </article>
   );
 }

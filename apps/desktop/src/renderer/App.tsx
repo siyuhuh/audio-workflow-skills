@@ -1,3 +1,4 @@
+import { coverImageUrl } from "./lib/coverImage";
 import { type CSSProperties, type DragEvent, type RefObject, type SyntheticEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import QRCode from "qrcode";
@@ -26,7 +27,9 @@ import type {
   WorkflowMode,
   YoutubeSearchResult
 } from "../shared/types";
-import type { JobFailedEvent, JobProgressStage } from "../shared/types";
+import type { ArtistSongs, JobFailedEvent, JobProgressStage, MediaSearchSource } from "../shared/types";
+import { MEDIA_SEARCH_SOURCES } from "../shared/types";
+import { normalizeSearchSources } from "../shared/mediaSearch";
 import type { JobErrorReason } from "../shared/job-events";
 import { hydrateLocaleFromHost, setAppLocale } from "./i18n";
 import { motionDuration, motionEase } from "./lib/motion";
@@ -69,14 +72,12 @@ import { BrandMark } from "./components/BrandMark";
 import {
   classifyCaptureInput,
   isHttpInput,
-  mergeMediaSearchResults,
   normalizeCaptureInput,
   SHORT_CLIP_MAX_SEC
 } from "./lib/captureInput";
 import { SettingsPanel, HF_TOKEN_FIELD_ID, SEPARATOR_MODEL_DIR_FIELD_ID } from "./components/SettingsPanel";
 import { PackageBadges } from "./components/PackageBadges";
-import { FeaturedPackageCard } from "./components/FeaturedPackageCard";
-import { ProcessedResourceCard } from "./components/ProcessedResourceCard";
+import { RecordStack } from "./components/visual/RecordStack";
 import { ScriptReview } from "./components/ScriptReview";
 import { FilesReview } from "./components/FilesReview";
 import { KaraokeReview } from "./components/KaraokeReview";
@@ -89,80 +90,25 @@ import { LyricsReviewScene } from "./scenes/LyricsReviewScene";
 import { KaraokeRoomScene } from "./scenes/KaraokeRoomScene";
 import { cn } from "./lib/cn";
 import { Button } from "./components/ui/Button";
-import { Card } from "./components/ui/Card";
 import { Eyebrow } from "./components/ui/Eyebrow";
 import { Field } from "./components/ui/Field";
 import { Checkbox } from "./components/ui/Checkbox";
 import { SegmentedControl } from "./components/ui/SegmentedControl";
 import { Icon } from "./components/ui/Icon";
 
-interface ProcessedResourceCardEntryProps {
-  entry: SavedJobHistory;
-  onEnter: () => void;
-  onReview: () => void;
-  onDelete: () => void;
-}
-
-function ProcessedResourceCardEntry({ entry, onEnter, onReview, onDelete }: ProcessedResourceCardEntryProps) {
-  const title = reviewDisplayTitle(entry);
-  const canEnter = Boolean(entry.playbackBundle.controllable);
-  const isSample = isSampleHistoryEntry(entry);
-  const hasStems = entry.assets.some(
-    (asset) => asset.exists && asset.role === "backing"
-  );
-  const hasLyrics = Boolean(entry.primarySubtitle);
-  const coverPath =
-    entry.playbackBundle.videoPreviewPath ??
-    (entry.playbackBundle.localVideoPath && isVideoPath(entry.playbackBundle.localVideoPath)
-      ? entry.playbackBundle.localVideoPath
-      : null);
-  const coverUrl = useMediaUrl(coverPath) || null;
-  return (
-    <ProcessedResourceCard
-      title={title}
-      canEnter={canEnter}
-      isSample={isSample}
-      hasStems={hasStems}
-      hasLyrics={hasLyrics}
-      playbackSummary={playbackSummary(entry.playbackBundle)}
-      coverUrl={coverUrl}
-      onEnter={onEnter}
-      onReview={onReview}
-      onDelete={onDelete}
-    />
-  );
-}
-
-interface FeaturedPackageEntryProps {
-  entry: SavedJobHistory;
-  variant: "continue" | "sample";
-  onEnter: () => void;
-  onOpen: () => void;
-  onDelete: () => void;
-}
-
-function FeaturedPackageEntry({ entry, variant, onEnter, onOpen, onDelete }: FeaturedPackageEntryProps) {
-  const title = reviewDisplayTitle(entry);
-  const canEnter = Boolean(entry.playbackBundle.controllable);
-  const coverPath =
-    entry.playbackBundle.videoPreviewPath ??
-    (entry.playbackBundle.localVideoPath && isVideoPath(entry.playbackBundle.localVideoPath)
-      ? entry.playbackBundle.localVideoPath
-      : null);
-  const coverUrl = useMediaUrl(coverPath) || null;
-  return (
-    <FeaturedPackageCard
-      entry={entry}
-      variant={variant}
-      onEnter={onEnter}
-      onOpen={onOpen}
-      onDelete={onDelete}
-      title={title}
-      canEnter={canEnter}
-      coverUrl={coverUrl}
-      playbackSummary={playbackSummary(entry.playbackBundle)}
-    />
-  );
+/** What is unusual about a song, for the dim words on its record's edge; empty for an ordinary one. */
+function recordNote(entry: SavedJobHistory, t: (key: string) => string): string {
+  if (!entry.playbackBundle.controllable) {
+    return playbackSummary(entry.playbackBundle);
+  }
+  const hasBacking = entry.assets.some((asset) => asset.exists && asset.role === "backing");
+  return [
+    isSampleHistoryEntry(entry) ? t("library:tagSample") : "",
+    hasBacking ? "" : t("package:badges.original"),
+    entry.primarySubtitle ? "" : t("package:badges.noLyrics")
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 declare global {
@@ -230,6 +176,8 @@ const audioWorkflow: AudioWorkflowApi = {
   ...window.audioWorkflow,
   youtubeSearch: window.audioWorkflow?.youtubeSearch ?? httpAudioWorkflow.youtubeSearch,
   bilibiliSearch: window.audioWorkflow?.bilibiliSearch ?? httpAudioWorkflow.bilibiliSearch,
+  mediaSearch: window.audioWorkflow?.mediaSearch ?? httpAudioWorkflow.mediaSearch,
+  artistSongs: window.audioWorkflow?.artistSongs ?? httpAudioWorkflow.artistSongs,
   getRoomStatus: window.audioWorkflow?.getRoomStatus ?? httpAudioWorkflow.getRoomStatus,
   enqueueRoomSong: window.audioWorkflow?.enqueueRoomSong ?? httpAudioWorkflow.enqueueRoomSong,
   startRoomQueueItem: window.audioWorkflow?.startRoomQueueItem ?? httpAudioWorkflow.startRoomQueueItem,
@@ -240,6 +188,21 @@ const audioWorkflow: AudioWorkflowApi = {
   getSettings: window.audioWorkflow?.getSettings ?? httpAudioWorkflow.getSettings,
   setSettings: window.audioWorkflow?.setSettings ?? httpAudioWorkflow.setSettings
 };
+
+/** How many of an artist's songs show before "all". */
+const ARTIST_SONGS_SHOWN = 24;
+/** The main process stops at this page of a search. */
+const SEARCH_MAX_PAGE = 5;
+
+const KEEP_BACKING_STORAGE_KEY = "vocalflow:keep-backing-vocals";
+
+function rememberedKeepBacking(): boolean {
+  try {
+    return window.localStorage.getItem(KEEP_BACKING_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 const defaultOptions: JobOptions = {
   input: "",
@@ -335,7 +298,8 @@ function createHttpAudioWorkflowApi(): AudioWorkflowApi {
         separatorModelDir:
           typeof parsed.separatorModelDir === "string" && parsed.separatorModelDir.trim()
             ? parsed.separatorModelDir.trim()
-            : null
+            : null,
+        searchSources: normalizeSearchSources(parsed.searchSources, MEDIA_SEARCH_SOURCES)
       };
     } catch {
       return {
@@ -344,7 +308,8 @@ function createHttpAudioWorkflowApi(): AudioWorkflowApi {
         accentColor: "ink",
         hfToken: null,
         hfEndpoint: null,
-        separatorModelDir: null
+        separatorModelDir: null,
+        searchSources: [...MEDIA_SEARCH_SOURCES]
       };
     }
   };
@@ -391,6 +356,13 @@ function createHttpAudioWorkflowApi(): AudioWorkflowApi {
         query,
         appendKaraoke: opts?.appendKaraoke ?? false
       }),
+    mediaSearch: (query, opts) =>
+      postJson<YoutubeSearchResult[]>(baseUrl, "/api/media-search", {
+        query,
+        appendKaraoke: opts?.appendKaraoke ?? false,
+        page: opts?.page ?? 1
+      }),
+    artistSongs: (query) => postJson<ArtistSongs | null>(baseUrl, "/api/artist-songs", { query }),
     getRoomStatus: () => getJson<RoomStatus>(baseUrl, "/api/room/status"),
     enqueueRoomSong: (input, title, requestedBy) => postJson<RoomStatus>(baseUrl, "/api/room/enqueue", { input, title, requestedBy }),
     startRoomQueueItem: (itemId) => postJson<RoomStatus>(baseUrl, "/api/room/start-item", { itemId }),
@@ -445,7 +417,10 @@ export default function App() {
   const [hfEndpoint, setHfEndpoint] = useState<string | null>(null);
   const [separatorModelDir, setSeparatorModelDir] = useState<string | null>(null);
   const [uvrDetection, setUvrDetection] = useState<UvrDetectionResult | null>(null);
-  const [options, setOptions] = useState<JobOptions>(defaultOptions);
+  const [options, setOptions] = useState<JobOptions>(() => ({
+    ...defaultOptions,
+    keepBackingVocals: rememberedKeepBacking()
+  }));
   const [preview, setPreview] = useState<CommandPreview | null>(null);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [history, setHistory] = useState<SavedJobHistory[]>([]);
@@ -481,6 +456,14 @@ export default function App() {
   const [youtubeResults, setYoutubeResults] = useState<YoutubeSearchResult[]>([]);
   const [youtubeSearching, setYoutubeSearching] = useState(false);
   const [youtubeError, setYoutubeError] = useState("");
+  // What the list on screen is the answer to, so "more" asks for the same search again.
+  const [searchedQuery, setSearchedQuery] = useState("");
+  const [searchPage, setSearchPage] = useState(1);
+  const [searchMore, setSearchMore] = useState<"idle" | "loading" | "done">("idle");
+  const [artistBlock, setArtistBlock] = useState<ArtistSongs | null>(null);
+  const [artistSongsOpen, setArtistSongsOpen] = useState(false);
+  const searchSeqRef = useRef(0);
+  const [searchSources, setSearchSources] = useState<MediaSearchSource[]>([...MEDIA_SEARCH_SOURCES]);
   const [roomStatus, setRoomStatus] = useState<RoomStatus | null>(null);
   const [roomMessage, setRoomMessage] = useState("");
   const [roomQrDataUrl, setRoomQrDataUrl] = useState("");
@@ -593,8 +576,8 @@ export default function App() {
       })),
     [orderedKaraokePackages]
   );
-  const featuredVariant: "continue" | "sample" =
-    stats.featured && !isSampleHistoryEntry(stats.featured.entry) ? "continue" : "sample";
+  // Home shows the whole library as one pile of records, newest on top.
+  const karaokeGroups = useMemo(() => Array.from(stats.byKey.values()), [stats]);
   const cachedPackageForInput = useMemo(() => {
     const sourceUrl = sourceUrlForKey(options.input);
     if (!sourceUrl) {
@@ -613,6 +596,9 @@ export default function App() {
   }, [history, options.input]);
   const roomQueue = roomStatus?.queue ?? [];
   const nextRoomRequest = roomQueue.find((item) => item.status === "queued") ?? null;
+  // A karaoke song's details (lyrics, backing track, folder, source) live behind the card's edit
+  // button, in the review scene. Only a transcript, which has no such scene, is reviewed in place.
+  const packageDetail = Boolean(activeReview && activeReview.workflowMode !== "karaoke");
   const showWorkspace = Boolean(
     workspaceMode !== "karaoke" && (activeReview || jobs.length > 0 || advancedOpen || workspaceMode === "add")
   );
@@ -659,6 +645,7 @@ export default function App() {
         setHfToken(settings?.hfToken ?? null);
         setHfEndpoint(settings?.hfEndpoint ?? null);
         setSeparatorModelDir(settings?.separatorModelDir ?? null);
+        setSearchSources(normalizeSearchSources(settings?.searchSources, MEDIA_SEARCH_SOURCES));
       })
       .catch(() => undefined);
     // Run UVR detection on first render so we can show the auto-link
@@ -749,6 +736,16 @@ export default function App() {
       await audioWorkflow.setSettings?.({ separatorModelDir: nextDir });
     } catch {
       // Dir still updates for this session.
+    }
+  }, []);
+
+  const handleSearchSourcesChange = useCallback(async (next: MediaSearchSource[]) => {
+    const sources = normalizeSearchSources(next, MEDIA_SEARCH_SOURCES);
+    setSearchSources(sources);
+    try {
+      await audioWorkflow.setSettings?.({ searchSources: sources });
+    } catch {
+      // The choice still holds for this session.
     }
   }, []);
 
@@ -1274,46 +1271,91 @@ export default function App() {
     }
   }
 
-  async function runUnifiedMediaSearch(queryOverride?: string) {
+  const searchSourcesLabel = searchSources
+    .map((source) => (source === "bilibili" ? t("capture:search.bilibili") : t("capture:search.youtube")))
+    .join(" + ");
+
+  async function runUnifiedMediaSearch(queryOverride?: string, opts: { keepArtist?: boolean } = {}) {
     const query = (queryOverride ?? options.input).trim();
     if (!query || classifyCaptureInput(query) !== "search") {
       return;
     }
+    const seq = (searchSeqRef.current += 1);
     setYoutubeError("");
     setYoutubeSearching(true);
     setYoutubeResults([]);
+    setSearchedQuery(query);
+    setSearchPage(1);
+    setSearchMore("idle");
+    if (!opts.keepArtist) {
+      // When the text is an artist's name, that artist's songs come up above the videos. The video
+      // search does not wait for this and is the same search with or without it.
+      setArtistBlock(null);
+      setArtistSongsOpen(false);
+      void audioWorkflow
+        .artistSongs(query)
+        .then((found) => {
+          if (searchSeqRef.current === seq) {
+            setArtistBlock(found);
+          }
+        })
+        .catch(() => undefined);
+    }
     try {
-      const searchOpts = { appendKaraoke: youtubeAppendKaraoke };
-      const settled = await Promise.allSettled([
-        audioWorkflow.youtubeSearch(query, searchOpts),
-        audioWorkflow.bilibiliSearch(query, searchOpts)
-      ]);
-      const youtubeRows = settled[0].status === "fulfilled" ? settled[0].value : [];
-      const bilibiliRows = settled[1].status === "fulfilled" ? settled[1].value : [];
-      const merged = mergeMediaSearchResults([youtubeRows, bilibiliRows]);
-      setYoutubeResults(merged);
-      if (!merged.length) {
-        if (settled.every((result) => result.status === "rejected")) {
-          const firstError = settled.find((result) => result.status === "rejected");
-          setYoutubeError(
-            firstError && firstError.status === "rejected" && firstError.reason instanceof Error
-              ? firstError.reason.message
-              : t("capture:search.failedBoth")
-          );
-        } else {
-          setYoutubeError(t("capture:search.noResults"));
-        }
+      const rows = await audioWorkflow.mediaSearch(query, { appendKaraoke: youtubeAppendKaraoke, page: 1 });
+      if (searchSeqRef.current !== seq) {
+        return;
+      }
+      setYoutubeResults(rows);
+      if (!rows.length) {
+        setYoutubeError(t("capture:search.noResults"));
       } else {
         window.setTimeout(() => {
           document.getElementById("mediaSearchResults")?.scrollIntoView({ behavior: "smooth", block: "start" });
         }, 80);
       }
     } catch (error) {
+      if (searchSeqRef.current !== seq) {
+        return;
+      }
       setYoutubeResults([]);
       setYoutubeError(error instanceof Error ? error.message : t("capture:search.failedBoth"));
     } finally {
-      setYoutubeSearching(false);
+      if (searchSeqRef.current === seq) {
+        setYoutubeSearching(false);
+      }
     }
+  }
+
+  async function loadMoreSearchResults() {
+    if (!searchedQuery || searchMore !== "idle") {
+      return;
+    }
+    const seq = searchSeqRef.current;
+    const page = searchPage + 1;
+    setSearchMore("loading");
+    try {
+      const rows = await audioWorkflow.mediaSearch(searchedQuery, { appendKaraoke: youtubeAppendKaraoke, page });
+      if (searchSeqRef.current !== seq) {
+        return;
+      }
+      const have = new Set(youtubeResults.map((row) => row.url));
+      const fresh = rows.filter((row) => !have.has(row.url));
+      setYoutubeResults((current) => [...current, ...fresh]);
+      setSearchPage(page);
+      // A page with nothing new is the end of what the platforms have for this search.
+      setSearchMore(fresh.length ? "idle" : "done");
+    } catch {
+      if (searchSeqRef.current === seq) {
+        setSearchMore("idle");
+      }
+    }
+  }
+
+  function searchArtistSong(artist: string, song: string) {
+    const query = `${artist} ${song}`;
+    updateOptions({ input: query });
+    void runUnifiedMediaSearch(query, { keepArtist: true });
   }
 
   function submitCaptureInput() {
@@ -1576,6 +1618,8 @@ export default function App() {
         hfToken={hfToken}
         hfEndpoint={hfEndpoint}
         separatorModelDir={separatorModelDir}
+        searchSources={searchSources}
+        onSearchSourcesChange={handleSearchSourcesChange}
         uvrDetection={uvrDetection}
         onThemeModeChange={handleThemeModeChange}
         onAccentColorChange={handleAccentColorChange}
@@ -2015,6 +2059,11 @@ export default function App() {
           onCueSeek={(cue) => playbackController.seek(cue.start, true)}
           onEnterKaraoke={saveAndEnterKaraoke}
           onOpenFolder={() => activeReview.outputDir && audioWorkflow.openPath(activeReview.outputDir)}
+          onOpenOriginal={
+            activeReview.sourceUrl ? () => audioWorkflow.openExternalUrl(activeReview.sourceUrl!) : undefined
+          }
+          onCreateBacking={trackAssets.backing ? undefined : splitActiveReview}
+          creatingBacking={isRunning}
           onScriptChange={setScriptText}
           onSave={saveScript}
         />
@@ -2141,6 +2190,7 @@ export default function App() {
     <motion.main
       className="appShell w-full"
       data-has-workspace={showWorkspace}
+      data-has-library={karaokeGroups.length > 0}
       data-workspace-mode={workspaceMode}
       data-theme={effectiveTheme}
       data-accent={accentColor}
@@ -2150,12 +2200,13 @@ export default function App() {
     >
       {studioChromeHeader}
 
-      <div className="studioScrollRegion">
+      {/* A file dropped anywhere on the page goes to Add. */}
       <div
-        className="studioHeroBand"
+        className="studioScrollRegion"
         onDrop={handleDrop}
         onDragOver={(event) => event.preventDefault()}
       >
+      <div className="studioHeroBand">
         <div className="studioHeroInner">
 
         {/* Primary import flow: one decision now, expert controls on demand. */}
@@ -2304,7 +2355,7 @@ export default function App() {
             </AnimatePresence>
 
             {captureInputKind === "search" && options.input.trim() ? (
-              <p className="importHint">{t("capture:search.unifiedHint")}</p>
+              <p className="importHint">{t("capture:search.unifiedHint", { sources: searchSourcesLabel })}</p>
             ) : null}
             <UrlPreviewCard state={urlPreviewState} preview={urlPreview} t={t} />
             {cachedPackageForInput ? (
@@ -2319,13 +2370,7 @@ export default function App() {
         </section>
         ) : workspaceMode === "karaoke" ? (
         <section className="roomLobbyHero" data-workspace-mode="karaoke">
-          <p className="roomInstrumentClock">
-            {String(roomSetlistItems.length).padStart(2, "0")}
-          </p>
           <p className="roomInstrumentNext">{t("common:room.kicker")}</p>
-          <div className="roomInstrumentTuner" style={{ ["--needle-pos" as string]: "38%" }} aria-hidden="true">
-            <span className="roomInstrumentNeedle" />
-          </div>
           <h1 className="m-0 max-w-[720px] text-[clamp(1.4rem,3vw,2.1rem)] font-semibold leading-[1.1] tracking-[-0.025em] text-foreground">
             {t("common:room.title")}
           </h1>
@@ -2353,10 +2398,10 @@ export default function App() {
               <Eyebrow>
                 {t("common:home.kicker")}
               </Eyebrow>
-              <h1 className="m-0 max-w-[720px] text-[clamp(36px,5.5vw,56px)] font-semibold leading-[1.02] tracking-[-0.05em] text-foreground">
+              <h1 className="brandHeroTitle m-0 max-w-[720px] text-[clamp(36px,5.5vw,56px)] font-semibold leading-[1.02] tracking-[-0.05em] text-foreground">
                 {t("common:home.title")}
               </h1>
-              <p className="m-0 max-w-[560px] text-base font-normal leading-relaxed text-muted-foreground">
+              <p className="brandHeroLead m-0 max-w-[560px] text-base font-normal leading-relaxed text-muted-foreground">
                 {t("common:home.subtitle")}
               </p>
               <div className="flex flex-wrap gap-2 pt-2">
@@ -2390,7 +2435,7 @@ export default function App() {
             <StageChain stages={progressStages} isRunning={isRunning} t={t} />
           </section>
 
-          {youtubeError || youtubeSearching || youtubeResults.length > 0 ? (
+          {youtubeError || youtubeSearching || youtubeResults.length > 0 || artistBlock ? (
           <div id="mediaSearchResults" className="captureResultsChassis scroll-mt-32">
             <div className="captureResultsHead">
               <div>
@@ -2398,17 +2443,48 @@ export default function App() {
                   {t("capture:search.resultsTitle")}
                 </h2>
                 <p className="m-0 mt-1 text-xs font-medium text-muted-foreground">
-                  {t("capture:search.resultsHint", { minutes: Math.floor(SHORT_CLIP_MAX_SEC / 60) })}
+                  {t("capture:search.resultsHint", {
+                    sources: searchSourcesLabel,
+                    minutes: Math.floor(SHORT_CLIP_MAX_SEC / 60)
+                  })}
                 </p>
               </div>
             </div>
+            {artistBlock ? (
+              <div className="captureArtist">
+                <div className="captureArtistHead">
+                  <span>{t("capture:search.artistSongs", { artist: artistBlock.artist })}</span>
+                  {artistBlock.songs.length > ARTIST_SONGS_SHOWN ? (
+                    <button type="button" className="captureKey" onClick={() => setArtistSongsOpen((open) => !open)}>
+                      {artistSongsOpen
+                        ? t("capture:search.artistFewer")
+                        : t("capture:search.artistAll", { count: artistBlock.songs.length })}
+                    </button>
+                  ) : null}
+                </div>
+                <ul className="captureArtistSongs" aria-label={t("capture:search.artistSongs", { artist: artistBlock.artist })}>
+                  {(artistSongsOpen ? artistBlock.songs : artistBlock.songs.slice(0, ARTIST_SONGS_SHOWN)).map((song) => (
+                    <li key={song}>
+                      <button
+                        type="button"
+                        className="captureArtistSong"
+                        aria-pressed={searchedQuery === `${artistBlock.artist} ${song}`}
+                        onClick={() => searchArtistSong(artistBlock.artist, song)}
+                      >
+                        {song}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {youtubeError || youtubeSearching ? (
               <div className="grid gap-3 px-4 py-3">
                 {youtubeError ? (
                   <p className="m-0 text-sm font-medium text-danger">{youtubeError}</p>
                 ) : null}
                 {youtubeSearching ? (
-                  <p className="m-0 text-sm font-medium text-muted-foreground">{t("capture:search.searchingBoth")}</p>
+                  <p className="m-0 text-sm font-medium text-muted-foreground">{t("capture:search.searchingBoth", { sources: searchSourcesLabel })}</p>
                 ) : null}
               </div>
             ) : null}
@@ -2471,6 +2547,22 @@ export default function App() {
                 ))}
               </ul>
             ) : null}
+            {youtubeResults.length > 0 && !youtubeSearching ? (
+              <div className="captureResultsMore">
+                {searchMore === "done" || searchPage >= SEARCH_MAX_PAGE ? (
+                  <span>{t("capture:search.noMore")}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="captureKey"
+                    disabled={searchMore === "loading"}
+                    onClick={() => void loadMoreSearchResults()}
+                  >
+                    {searchMore === "loading" ? t("capture:search.loadingMore") : t("capture:search.more")}
+                  </button>
+                )}
+              </div>
+            ) : null}
           </div>
           ) : null}
           </>
@@ -2483,53 +2575,36 @@ export default function App() {
 
         {workspaceMode === "home" ? (
           <section className="selectionGallery" aria-label={t("library:shelfHeader")}>
-            {stats.featured ? (
-              <FeaturedPackageEntry
-                entry={stats.featured.entry}
-                variant={featuredVariant}
-                onEnter={() => enterKaraokeFromHistory(stats.featured!.entry.id)}
-                onOpen={() => selectHistoryEntry(stats.featured!.entry.id)}
-                onDelete={() => removeHistoryEntries(stats.featured!.duplicateIds)}
-              />
-            ) : null}
-
-            {stats.shelfList.length > 0 ? (
-              <Card surface="card" padding="lg" elevated className="grid gap-3">
-                <div className="flex items-center justify-between gap-3">
+            {karaokeGroups.length > 0 ? (
+              <>
+                <div className="recordStackHead">
                   <Eyebrow className="m-0">{t("library:shelfHeader")}</Eyebrow>
-                  <span className="text-xs font-medium text-faint tabular-nums">
-                    {stats.shelfList.length}
-                  </span>
+                  <span className="tabular-nums">{karaokeGroups.length}</span>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  {stats.shelfList.map(({ entry, duplicateIds }) => (
-                    <ProcessedResourceCardEntry
-                      key={entry.id}
-                      entry={entry}
-                      onEnter={() => enterKaraokeFromHistory(entry.id)}
-                      onReview={() => selectHistoryEntry(entry.id)}
-                      onDelete={() => removeHistoryEntries(duplicateIds)}
-                    />
-                  ))}
-                </div>
-              </Card>
+                <RecordStack
+                  items={karaokeGroups.map(({ entry, duplicateIds }) => ({
+                    id: entry.id,
+                    title: reviewDisplayTitle(entry),
+                    coverUrl: coverImageUrl(entry),
+                    canEnter: Boolean(entry.playbackBundle.controllable),
+                    note: recordNote(entry, t),
+                    onEnter: () => enterKaraokeFromHistory(entry.id),
+                    onReview: () => selectHistoryEntry(entry.id),
+                    onDelete: () => removeHistoryEntries(duplicateIds)
+                  }))}
+                />
+              </>
             ) : null}
 
-            {!stats.featured && stats.shelfList.length === 0 ? (
-              <Card
-                surface="elevated"
-                padding="lg"
-                bordered
-                aria-label={t("library:emptyTitle")}
-                className="grid gap-3 border-dashed p-8 text-center"
-              >
+            {karaokeGroups.length === 0 ? (
+              <div aria-label={t("library:emptyTitle")} className="grid gap-3 p-8 text-center">
                 <h2 className="m-0 text-lg font-semibold text-foreground">{t("library:emptyTitle")}</h2>
                 <p className="m-0 text-sm font-medium text-muted-foreground">{t("library:emptyBody")}</p>
                 <Button onClick={navigateAdd} className="mx-auto gap-2">
                   <Icon name="plus" />
                   {t("common:nav.add")}
                 </Button>
-              </Card>
+              </div>
             ) : null}
           </section>
         ) : null}
@@ -2551,7 +2626,7 @@ export default function App() {
 
       {showWorkspace ? (
         <section className="packageWorkspace">
-          {activeReview ? (
+          {activeReview && packageDetail ? (
             <section className="packageCurrentCard">
               <div className="packageCurrentMain">
                 <Eyebrow>{t("package:current")}</Eyebrow>
@@ -2604,7 +2679,7 @@ export default function App() {
             </section>
           ) : null}
 
-          {activeReview ? (
+          {activeReview && packageDetail ? (
             <section className="packageReviewShell">
               <div className="packageReviewTabs">
                 <SegmentedControl
@@ -2749,6 +2824,21 @@ export default function App() {
                     disabled={options.workflowMode !== "karaoke"}
                     onChange={(checked) => updateOptions({ separate: checked })}
                   />
+                  {options.workflowMode === "karaoke" && uvrDetection?.keepBackingAvailable ? (
+                    <Checkbox
+                      label={t("capture:advanced.fields.keepBackingVocals")}
+                      checked={options.separate && Boolean(options.keepBackingVocals)}
+                      disabled={!options.separate}
+                      onChange={(checked) => {
+                        updateOptions({ keepBackingVocals: checked });
+                        try {
+                          window.localStorage.setItem(KEEP_BACKING_STORAGE_KEY, checked ? "1" : "0");
+                        } catch {
+                          // The choice then lasts until the app closes.
+                        }
+                      }}
+                    />
+                  ) : null}
                   <Checkbox label={t("capture:advanced.fields.keepRawVtt")} checked={options.keepPlatformSubs} onChange={(checked) => updateOptions({ keepPlatformSubs: checked })} />
                   <Checkbox
                     label={autoSavesAudio ? t("capture:advanced.fields.playableAudioAuto") : t("capture:advanced.fields.keepExtractedAudio")}

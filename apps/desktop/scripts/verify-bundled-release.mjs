@@ -74,6 +74,9 @@ for (const resources of resourceRoots) {
     path.join("separator-models", "UVR-MDX-NET-Inst_HQ_3.onnx"),
     MIN_SEPARATOR_BYTES
   );
+  // "Keep backing vocals" needs its model and the config beside it.
+  requireFile(resources, path.join("separator-models", "bs_roformer_karaoke_anvuew.ckpt"), 150 * 1024 * 1024);
+  requireFile(resources, path.join("separator-models", "config_bs_roformer_karaoke_anvuew.yaml"));
   const whisper = requireFile(
     resources,
     path.join("whisper-models", "small", "model.bin"),

@@ -26,6 +26,7 @@ extraResources:
       - "**/*.pth"
       - "**/*.ckpt"
       - "*.json"
+      - "*.yaml"
   - from: vendor/whisper-models
     to: whisper-models
     filter:

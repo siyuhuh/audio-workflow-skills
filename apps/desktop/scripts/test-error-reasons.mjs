@@ -13,6 +13,7 @@ for (const [message, reason] of [
   ['YouTube challenge solving failed', 'source_blocked'],
   ['Sign in to confirm you are not a bot. HTTP Error 403', 'auth_required'],
   ['Login required', 'auth_required'],
+  ['WARNING: Unable to download webpage: HTTP Error 429: Too Many Requests\nERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies', 'rate_limited'],
   ['HTTP Error 429: Too Many Requests', 'rate_limited'],
   ['huggingface.co HTTP 429', 'hf_rate_limited'],
   ['No space left on device', 'disk_full']

@@ -37,6 +37,7 @@
       "browserCookies": "浏览器 cookies",
       "cookiesFile": "cookies.txt",
       "vocalSplit": "生成伴奏",
+      "keepBackingVocals": "保留伴唱（慢很多）",
       "localFallback": "本地回退",
       "keepRawVtt": "保留原始 VTT",
       "playableAudioAuto": "自动保留可播放音频",
@@ -83,10 +84,10 @@
     "youtube": "YouTube",
     "bilibili": "Bilibili",
     "placeholder": "歌手、歌名或关键词",
-    "unifiedHint": "看起来像歌名 —— 将同时搜索 YouTube 和 Bilibili。",
+    "unifiedHint": "看起来像歌名或歌手 —— 将搜索 {{sources}}。",
     "resultsTitle": "搜索结果",
-    "resultsHint": "YouTube + Bilibili · 优先展示 {{minutes}} 分钟以内的结果",
-    "searchingBoth": "正在搜索 YouTube 和 Bilibili…",
+    "resultsHint": "{{sources}} · 歌曲优先，不显示超过 {{minutes}} 分钟的视频",
+    "searchingBoth": "正在搜索 {{sources}}…",
     "appendKaraoke": "偏向伴奏版",
     "splitVocalsDefault": "生成伴奏",
     "karaokeSplitWarning": "卡拉 OK 版本通常已经去掉主唱。如果再生成伴奏，可能得不到更好的结果；需要原唱转写时建议关闭“偏向伴奏版”。",
@@ -96,7 +97,13 @@
     "openInBrowser": "在浏览器打开",
     "noResults": "没有匹配的视频，试试换个关键词。",
     "failed": "{{platform}} 搜索失败。",
-    "failedBoth": "YouTube 和 Bilibili 搜索都失败了。"
+    "failedBoth": "搜索失败了。",
+    "more": "更多结果",
+    "loadingMore": "正在找更多…",
+    "noMore": "没有更多了",
+    "artistSongs": "{{artist}} 的歌",
+    "artistAll": "全部 {{count}} 首",
+    "artistFewer": "收起"
   },
   "stages": {
     "prepare": "准备",
@@ -148,7 +155,7 @@
     },
     "rateLimited": {
       "title": "请求过于频繁",
-      "body": "请稍等几分钟后再试，或换用其它语言。"
+      "body": "网站暂时限制了这个网络的请求。一般等十几分钟到一两个小时会自己恢复，不需要登录；这期间曲库里已有的歌照常能唱。"
     },
     "hfRateLimited": {
       "title": "HuggingFace 限速",

@@ -32,8 +32,11 @@ import {
   type MicrophoneMonitorController
 } from "../components/MicrophoneMonitorPanel";
 import { HoverFillGroup } from "../components/ui/HoverFillGroup";
+import { type StageShader, StageShaderCanvas } from "../components/visual/StageShaderCanvas";
 import { Icon } from "../components/ui/Icon";
 import { type Cue, formatClock } from "../lib/lyrics";
+import { KEY_RANGE, mediaIsReadable, setPitch } from "../lib/pitchShift";
+import { coverInitials } from "../lib/coverInitials";
 import { motionDuration, motionEase } from "../lib/motion";
 import { cn } from "../lib/cn";
 import type { Translator } from "../lib/types";
@@ -70,6 +73,53 @@ interface PlaybackController {
   onEnded: () => void;
   onSeeking: (event: SyntheticEvent<HTMLMediaElement>) => void;
   onSeeked: (event: SyntheticEvent<HTMLMediaElement>) => void;
+}
+
+const KEY_SHIFTS_STORAGE = "vocalflow:room-key-shifts";
+
+/** The key each song was last sung in, as semitones above the recording; songs in the original key are left out. */
+function loadKeyShifts(): Record<string, number> {
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(KEY_SHIFTS_STORAGE) ?? "{}");
+    if (!saved || typeof saved !== "object") return {};
+    return Object.fromEntries(
+      Object.entries(saved).filter(
+        (entry): entry is [string, number] => Number.isInteger(entry[1]) && Math.abs(entry[1] as number) <= KEY_RANGE && entry[1] !== 0
+      )
+    );
+  } catch {
+    return {};
+  }
+}
+
+const QUIET_MIN_SEC = 12;
+const QUIET_LEAD_SEC = 4;
+const QUIET_WORTH_SEC = 3;
+
+/**
+ * Where skipping a stretch without singing lands: a few seconds before the next line, in time for
+ * its count-in. Null while a line is sung, when the stretch is short, or when it is nearly over.
+ * Lyrics often open with a stray line long before the singing, so the intro and the breaks share
+ * this one rule. The TV app has the same rule (PlayerActivity.skipTarget).
+ */
+function quietSkipTarget(cues: Cue[], time: number): { to: number; intro: boolean } | null {
+  const next = cues.findIndex((cue) => cue.start > time);
+  if (next < 0) return null;
+  const quietFrom = next > 0 ? cues[next - 1].end : 0;
+  const to = cues[next].start - QUIET_LEAD_SEC;
+  const worth = time >= quietFrom && cues[next].start - quietFrom >= QUIET_MIN_SEC && time < to - QUIET_WORTH_SEC;
+  return worth ? { to, intro: next === 0 } : null;
+}
+const COUNT_IN_GAP_SEC = 8;
+const COUNT_IN_SEC = 3;
+
+/** How many count-in dots to show: one for each second left before a line that follows a long silence. */
+function countInDots(cues: Cue[], time: number): number {
+  const next = cues.findIndex((cue) => cue.start > time);
+  if (next < 0) return 0;
+  const wait = cues[next].start - time;
+  const gap = cues[next].start - (next > 0 ? cues[next - 1].end : 0);
+  return gap >= COUNT_IN_GAP_SEC && wait <= COUNT_IN_SEC ? Math.ceil(wait) : 0;
 }
 
 interface TrackAssets {
@@ -218,6 +268,33 @@ function saveHiddenLyricIds(ids: string[]): void {
   }
 }
 
+// What the Stage shows when the MV is not wanted or the song has none: the barcode bars or one
+// of the shaders. Both choices, and the lyric colour, are the singer's own and kept across songs.
+type StageStyle = "bars" | StageShader;
+type LyricColor = "white" | "accent" | "sage" | "blue" | "amber";
+const stageStyleOptions: StageStyle[] = ["bars", "contour", "rings", "flow"];
+const lyricColorOptions: LyricColor[] = ["white", "accent", "sage", "blue", "amber"];
+const STAGE_STYLE_STORAGE_KEY = "vocalflow:room-stage-style";
+const STAGE_ONLY_STORAGE_KEY = "vocalflow:room-stage-only";
+const LYRIC_COLOR_STORAGE_KEY = "vocalflow:room-lyric-color";
+
+function loadChoice<T extends string>(key: string, options: readonly T[], fallback: T): T {
+  try {
+    const value = window.localStorage.getItem(key);
+    return options.includes(value as T) ? (value as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveChoice(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // The choice still applies for this session when local storage is unavailable.
+  }
+}
+
 function preferredRecordingMimeType(): string | undefined {
   if (typeof MediaRecorder === "undefined") {
     return undefined;
@@ -334,6 +411,12 @@ export function KaraokeRoomScene({
   const [openTool, setOpenTool] = useState<RoomTool | null>(null);
   const [hiddenLyricIds, setHiddenLyricIds] = useState<string[]>(loadHiddenLyricIds);
   const lyricsHidden = hiddenLyricIds.includes(activeReview.id);
+  const [keyShifts, setKeyShifts] = useState<Record<string, number>>(loadKeyShifts);
+  const [keyFailed, setKeyFailed] = useState(false);
+  const keyShift = keyShifts[activeReview.id] ?? 0;
+  const [stageStyle, setStageStyle] = useState<StageStyle>(() => loadChoice(STAGE_STYLE_STORAGE_KEY, stageStyleOptions, "bars"));
+  const [stageOnly, setStageOnly] = useState(() => loadChoice(STAGE_ONLY_STORAGE_KEY, ["yes", "no"], "no") === "yes");
+  const [lyricColor, setLyricColor] = useState<LyricColor>(() => loadChoice(LYRIC_COLOR_STORAGE_KEY, lyricColorOptions, "white"));
   const [recordingPhase, setRecordingPhase] = useState<RecordingPhase>("idle");
   const [recordingCountdown, setRecordingCountdown] = useState(3);
   const [recordingElapsed, setRecordingElapsed] = useState(0);
@@ -380,6 +463,60 @@ export function KaraokeRoomScene({
     recordingPhase === "countdown" ||
     recordingPhase === "recording" ||
     recordingPhase === "saving";
+  const stageHasVideo = Boolean(showVisualPreview || showLocalVideo);
+  // A take is mixed from the files as recorded, so a recording is always sung in the original key.
+  const mediaReadable = mediaIsReadable(playbackController.mediaUrl);
+  const soundingKey = recordingLocked || !mediaReadable ? 0 : keyShift;
+  useEffect(() => {
+    const element = playbackController.mediaRef.current;
+    if (!element || !mediaReadable) return;
+    setPitch(element, soundingKey).then(
+      () => setKeyFailed(false),
+      (error) => {
+        console.warn("[room] key change unavailable", error);
+        setKeyFailed(true);
+      }
+    );
+  }, [playbackController.mediaRef, playbackController.mediaUrl, mediaReadable, soundingKey]);
+
+  function changeKey(step: number) {
+    setKeyShifts((current) => {
+      const next = step === 0 ? 0 : Math.max(-KEY_RANGE, Math.min(KEY_RANGE, (current[activeReview.id] ?? 0) + step));
+      const { [activeReview.id]: _dropped, ...rest } = current;
+      const shifts = next === 0 ? rest : { ...rest, [activeReview.id]: next };
+      try {
+        window.localStorage.setItem(KEY_SHIFTS_STORAGE, JSON.stringify(shifts));
+      } catch {
+        // Without storage the key still holds for this session.
+      }
+      return shifts;
+    });
+  }
+
+  const quietSkip = !recordingLocked && hasPlayableMedia ? quietSkipTarget(cues, playbackController.currentTime) : null;
+  const countIn = countInDots(cues, playbackController.currentTime);
+  const showStageVisual = !stageHasVideo || stageOnly;
+
+  function chooseStageVideo() {
+    setStageOnly(false);
+    saveChoice(STAGE_ONLY_STORAGE_KEY, "no");
+  }
+
+  function chooseStageStyle(value: StageStyle) {
+    setStageStyle(value);
+    saveChoice(STAGE_STYLE_STORAGE_KEY, value);
+    // Without an MV there is nothing to turn away from, so the wish to see MVs is left as it was.
+    if (stageHasVideo) {
+      setStageOnly(true);
+      saveChoice(STAGE_ONLY_STORAGE_KEY, "yes");
+    }
+  }
+
+  function chooseLyricColor(value: LyricColor) {
+    setLyricColor(value);
+    saveChoice(LYRIC_COLOR_STORAGE_KEY, value);
+  }
+
   const trackRoleLabel = translatedTrackRoleLabel(trackRole, t);
   const cueKey = activeCue ? `${activeCue.start}-${activeCue.end}-${activeCue.text}` : "empty-cue";
   const queuedItems = roomQueue.filter((item) => item.status === "queued" || item.status === "running");
@@ -931,6 +1068,7 @@ export function KaraokeRoomScene({
             ref={playbackController.mediaRef as RefObject<HTMLVideoElement>}
             className="roomStageMedia"
             src={playbackController.mediaUrl}
+            crossOrigin={mediaReadable ? "anonymous" : undefined}
             playsInline
             preload="auto"
             onLoadedMetadata={playbackController.onLoadedMetadata}
@@ -945,10 +1083,21 @@ export function KaraokeRoomScene({
           />
         ) : null}
 
-        {!showVisualPreview && !showLocalVideo ? (
+        {showStageVisual && stageStyle !== "bars" ? (
+          <div className="roomStageFallback" data-shader={stageStyle}>
+            <StageShaderCanvas
+              shader={stageStyle}
+              mediaRef={playbackController.mediaRef}
+              isPlaying={playbackController.isPlaying}
+              progress={playbackController.duration > 0 ? playbackController.currentTime / playbackController.duration : 0}
+            />
+          </div>
+        ) : null}
+
+        {showStageVisual && stageStyle === "bars" ? (
           <div className="roomStageFallback" data-playing={playbackController.isPlaying}>
             <div className="roomStageOrb" aria-hidden="true">
-              <span>{reviewTitle.slice(0, 1).toUpperCase()}</span>
+              <span>{coverInitials(reviewTitle, 1)}</span>
             </div>
             <div className="roomStageVisualizer" aria-hidden="true">
               {visualizerBars.map((scale, index) => (
@@ -999,9 +1148,25 @@ export function KaraokeRoomScene({
           </div>
         ) : null}
 
+        {quietSkip ? (
+          <button type="button" className="roomSkipIntro" onClick={() => playbackController.seek(quietSkip.to, true)}>
+            {t(quietSkip.intro ? "room:skipIntro" : "room:skipBreak")}
+          </button>
+        ) : null}
+
         {lyricsHidden ? null : (
-          <div className="roomLyrics roomStageLyrics" data-effect={lyricEffect} data-font={lyricFont}>
-            <p className="roomLyricContext">{previousCue?.text ?? ""}</p>
+          <div className="roomLyrics roomStageLyrics" data-effect={lyricEffect} data-font={lyricFont} data-color={lyricColor}>
+            <p className="roomLyricContext">
+              {countIn > 0 ? (
+                <span className="roomCountIn" aria-hidden="true">
+                  {Array.from({ length: countIn }, (_, index) => (
+                    <i key={index} />
+                  ))}
+                </span>
+              ) : (
+                previousCue?.text ?? ""
+              )}
+            </p>
             <KaraokeLyricLine
               key={cueKey}
               cue={activeCue}
@@ -1573,6 +1738,9 @@ export function KaraokeRoomScene({
                     mediaDisabled={!hasPlayableMedia}
                     onMediaVolumeChange={playbackController.setVolume}
                     onToggleMediaMute={playbackController.toggleMute}
+                    keyShift={keyShift}
+                    keyDisabled={!hasPlayableMedia || !mediaReadable || keyFailed || recordingLocked}
+                    onKeyChange={changeKey}
                     micGain={microphoneMonitor.monitorGain}
                     micEnabled={microphoneMonitor.isMonitoring}
                     onMicGainChange={(gain) => {
@@ -1586,42 +1754,53 @@ export function KaraokeRoomScene({
                 ) : null}
 
                 {openTool === "style" ? (
-                  <div className="roomToolSectionStack">
-                    <section>
-                      <span className="roomPopoverLabel">{t("room:lyricsVisibility.label")}</span>
-                      <div className="roomStyleGrid">
-                        <button
-                          type="button"
-                          data-selected={!lyricsHidden}
-                          aria-pressed={!lyricsHidden}
-                          onClick={() => setLyricsVisible(true)}
-                        >
-                          {t("room:lyricsVisibility.show")}
-                        </button>
-                        <button
-                          type="button"
-                          data-selected={lyricsHidden}
-                          aria-pressed={lyricsHidden}
-                          onClick={() => setLyricsVisible(false)}
-                        >
-                          {t("room:lyricsVisibility.hide")}
-                        </button>
-                      </div>
-                      <p className="roomSettingsNotice">{t("room:lyricsVisibility.hint")}</p>
-                    </section>
-                    <div className="roomStylePreview" data-effect={lyricEffect} data-font={lyricFont}>
-                      <span>{t("room:stylePreview")}</span>
+                  <div className="roomStyleList">
+                    <div className="roomStylePreview" data-effect={lyricEffect} data-font={lyricFont} data-color={lyricColor}>
                       <strong className={cn("stageStylePreview", lyricFontPreviewClasses[lyricFont])}>
                         {t("room:styleSample")}
                       </strong>
                     </div>
+                    <div className="roomStyleRow" title={t("room:lyricsVisibility.hint")}>
+                      <span className="roomPopoverLabel">{t("room:lyricsVisibility.label")}</span>
+                      <button
+                        type="button"
+                        className="roomSwitch"
+                        role="switch"
+                        aria-checked={!lyricsHidden}
+                        aria-label={t("room:lyricsVisibility.label")}
+                        data-selected={!lyricsHidden}
+                        onClick={() => setLyricsVisible(lyricsHidden)}
+                      >
+                        <span />
+                      </button>
+                    </div>
+                    <div className="roomStyleRow">
+                      <span className="roomPopoverLabel">{t("room:lyricColor.label")}</span>
+                      <div className="roomSwatches" role="radiogroup" aria-label={t("room:lyricColor.label")}>
+                        {lyricColorOptions.map((value) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="radio"
+                            aria-checked={lyricColor === value}
+                            aria-label={t(`room:lyricColor.${value}`)}
+                            title={t(`room:lyricColor.${value}`)}
+                            data-color={value}
+                            data-selected={lyricColor === value}
+                            onClick={() => chooseLyricColor(value)}
+                          />
+                        ))}
+                      </div>
+                    </div>
                     <section>
                       <span className="roomPopoverLabel">{t("room:effect")}</span>
-                      <div className="roomStyleGrid">
+                      <div className="roomSegments" role="radiogroup" aria-label={t("room:effect")}>
                         {lyricEffectOptions.map((value) => (
                           <button
                             key={value}
                             type="button"
+                            role="radio"
+                            aria-checked={lyricEffect === value}
                             data-selected={lyricEffect === value}
                             onClick={() => onLyricEffectChange(value)}
                           >
@@ -1632,15 +1811,44 @@ export function KaraokeRoomScene({
                     </section>
                     <section>
                       <span className="roomPopoverLabel">{t("room:font")}</span>
-                      <div className="roomStyleGrid">
+                      <div className="roomSegments" role="radiogroup" aria-label={t("room:font")}>
                         {lyricFontOptions.map((value) => (
                           <button
                             key={value}
                             type="button"
+                            role="radio"
+                            aria-checked={lyricFont === value}
                             data-selected={lyricFont === value}
                             onClick={() => onLyricFontChange(value)}
                           >
                             {t(`room:fonts.${value}`)}
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                    <section title={t("room:stageVisual.hint")}>
+                      <span className="roomPopoverLabel">{t("room:stageVisual.label")}</span>
+                      <div className="roomSegments" role="radiogroup" aria-label={t("room:stageVisual.label")}>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={!showStageVisual}
+                          data-selected={!showStageVisual}
+                          disabled={!stageHasVideo}
+                          onClick={chooseStageVideo}
+                        >
+                          {t("room:stageVisual.mv")}
+                        </button>
+                        {stageStyleOptions.map((value) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="radio"
+                            aria-checked={showStageVisual && stageStyle === value}
+                            data-selected={showStageVisual && stageStyle === value}
+                            onClick={() => chooseStageStyle(value)}
+                          >
+                            {t(`room:stageVisual.${value}`)}
                           </button>
                         ))}
                       </div>
@@ -1753,6 +1961,7 @@ export function KaraokeRoomScene({
             key={playbackController.mediaUrl}
             ref={playbackController.mediaRef as RefObject<HTMLAudioElement>}
             src={playbackController.mediaUrl}
+            crossOrigin={mediaReadable ? "anonymous" : undefined}
             preload="auto"
             className="roomHiddenMedia"
             onLoadedMetadata={playbackController.onLoadedMetadata}
@@ -1865,6 +2074,9 @@ interface RoomMixerPanelProps {
   mediaDisabled: boolean;
   onMediaVolumeChange: (volume: number) => void;
   onToggleMediaMute: () => void;
+  keyShift: number;
+  keyDisabled: boolean;
+  onKeyChange: (step: number) => void;
   micGain: number;
   micEnabled: boolean;
   onMicGainChange: (gain: number) => void;
@@ -1877,6 +2089,9 @@ function RoomMixerPanel({
   mediaDisabled,
   onMediaVolumeChange,
   onToggleMediaMute,
+  keyShift,
+  keyDisabled,
+  onKeyChange,
   micGain,
   micEnabled,
   onMicGainChange,
@@ -1910,6 +2125,40 @@ function RoomMixerPanel({
           aria-label={t("room:volumes.backing")}
         />
         <output>{Math.round((mediaSilent ? 0 : mediaVolume) * 100)}</output>
+      </div>
+      <div className="roomMixerRow roomMixerRow--key">
+        <button
+          type="button"
+          disabled={keyDisabled || keyShift === 0}
+          onClick={() => onKeyChange(0)}
+          aria-label={t("room:key.reset")}
+          title={t("room:key.reset")}
+        >
+          ♮
+        </button>
+        <span title={t("room:key.hint")}>{t("room:key.label")}</span>
+        <div className="roomKeyStepper">
+          <button
+            type="button"
+            disabled={keyDisabled || keyShift <= -KEY_RANGE}
+            onClick={() => onKeyChange(-1)}
+            aria-label={t("room:key.down")}
+            title={t("room:key.down")}
+          >
+            −
+          </button>
+          <strong>{keyShift === 0 ? t("room:key.original") : `${keyShift > 0 ? "+" : "−"}${Math.abs(keyShift)}`}</strong>
+          <button
+            type="button"
+            disabled={keyDisabled || keyShift >= KEY_RANGE}
+            onClick={() => onKeyChange(1)}
+            aria-label={t("room:key.up")}
+            title={t("room:key.up")}
+          >
+            +
+          </button>
+        </div>
+        <output />
       </div>
       <div className="roomMixerRow">
         <button

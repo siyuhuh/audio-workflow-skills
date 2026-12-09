@@ -28,7 +28,7 @@
   "stylePreview": "Preview",
   "styleSample": "Time waits for no one",
   "lyricsVisibility": {
-    "label": "Stage lyrics",
+    "label": "Lyrics",
     "show": "Show",
     "hide": "Hide",
     "hint": "Applies to this song only. Hide them when the MV has its own subtitles, so the two don't overlap.",
@@ -40,7 +40,7 @@
     "vocal": "Vocal"
   },
   "effects": {
-    "sweep": "Green sweep",
+    "sweep": "Sweep",
     "outline": "Outline",
     "neon": "Neon",
     "impact": "Impact"
@@ -96,8 +96,8 @@
   "noLocalTrack": "No local track",
   "noLocalAudio": "No local audio track available.",
   "trackRole": "Track role",
-  "effect": "Lyric effect",
-  "font": "Lyric font",
+  "effect": "Effect",
+  "font": "Font",
   "returnTrack": "Return",
   "useTrack": "Use",
   "trackLabels": {
@@ -182,5 +182,32 @@
     "empty": "No editable lyrics yet.",
     "nudgeEarlier": "Move lyrics 0.1s earlier",
     "nudgeLater": "Move lyrics 0.1s later"
+  },
+  "key": {
+    "label": "Key",
+    "original": "Original",
+    "up": "Up a semitone",
+    "down": "Down a semitone",
+    "reset": "Back to the original key",
+    "hint": "One step is a semitone, remembered for each song. Recordings use the original key."
+  },
+  "skipIntro": "Skip intro",
+  "skipBreak": "Skip break",
+  "stageVisual": {
+    "label": "Picture",
+    "mv": "MV",
+    "bars": "Barcode",
+    "contour": "Contours",
+    "rings": "Dial",
+    "flow": "Flow",
+    "hint": "Swap the MV for a picture that moves with the music. The choice stays for the songs that follow."
+  },
+  "lyricColor": {
+    "label": "Color",
+    "white": "White",
+    "accent": "Accent",
+    "sage": "Sage",
+    "blue": "Lake blue",
+    "amber": "Amber"
   }
 }

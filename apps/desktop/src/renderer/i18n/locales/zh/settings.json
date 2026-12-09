@@ -61,5 +61,10 @@
     "autoBadge": "已自动链接 UVR({{count}})",
     "autoBody": "已链接你 Ultimate Vocal Remover 安装中的 {{count}} 个模型文件。桌面端会把 {{model}} 传给 audio-separator,保证伴奏生成离线运行。",
     "helpLink": "了解 Ultimate Vocal Remover"
+  },
+  "searchSources": {
+    "title": "搜索源",
+    "description": "搜歌时去哪些视频网站找。YouTube 在中国大陆通常打不开，那里默认只用 Bilibili。",
+    "keepOne": "至少保留一个搜索源"
   }
 }

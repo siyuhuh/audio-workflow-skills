@@ -44,6 +44,24 @@ const PREFERRED_SEPARATOR_MODELS: readonly string[] = [
   "Kim_Inst.onnx"
 ];
 
+/**
+ * The model behind "keep backing vocals": it removes the lead voice only, so
+ * harmonies stay in the backing track. About seven times slower than the
+ * default, so it is never chosen unless the job asks for it.
+ */
+export const KEEP_BACKING_MODEL = "bs_roformer_karaoke_anvuew.ckpt";
+const KEEP_BACKING_CONFIG = "config_bs_roformer_karaoke_anvuew.yaml";
+
+/** The model's file name when it and its config are in `dir`, else `null`. */
+export function keepBackingModelIn(dir: string | null | undefined): string | null {
+  if (!dir) {
+    return null;
+  }
+  return existsSync(path.join(dir, KEEP_BACKING_MODEL)) && existsSync(path.join(dir, KEEP_BACKING_CONFIG))
+    ? KEEP_BACKING_MODEL
+    : null;
+}
+
 /** Platform-specific candidate paths for the UVR `models/` root. */
 function uvrCandidatePaths(): string[] {
   if (process.platform === "darwin") {
@@ -255,7 +273,7 @@ export function pickPreferredSeparatorModel(dir: string): string | null {
   const plainValid = new Set<string>();
 
   for (const entry of entries) {
-    if (!UVR_MODEL_EXTENSIONS.has(path.extname(entry).toLowerCase())) {
+    if (!UVR_MODEL_EXTENSIONS.has(path.extname(entry).toLowerCase()) || entry === KEEP_BACKING_MODEL) {
       continue;
     }
     const full = path.join(dir, entry);
@@ -368,4 +386,6 @@ export interface UvrDetectionPayload {
   currentSeparatorModelDir: string | null;
   /** Best-available model the CLI will pass to `--separator-model`, or `null`. */
   preferredModel: string | null;
+  /** Whether the "keep backing vocals" model is installed. */
+  keepBackingAvailable: boolean;
 }

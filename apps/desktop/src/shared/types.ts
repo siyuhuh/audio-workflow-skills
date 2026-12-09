@@ -20,6 +20,8 @@ export interface JobOptions {
   subtitleSource: SubtitleSource;
   localFallback: boolean;
   separate: boolean;
+  /** Remove the lead voice only, so harmonies stay in the backing track. Slower. */
+  keepBackingVocals?: boolean;
   saveAudio: boolean;
   keepPlatformSubs: boolean;
   /** Convert Traditional Chinese cue text to Simplified Chinese before writing outputs. */
@@ -208,6 +210,16 @@ export interface JobResult {
   historyEntry: SavedJobHistory | null;
 }
 
+/** A video site the search asks. */
+export type MediaSearchSource = "youtube" | "bilibili";
+export const MEDIA_SEARCH_SOURCES: readonly MediaSearchSource[] = ["youtube", "bilibili"];
+
+/** An artist's songs from the song catalogue, shown above the video results when the search text is an artist's name. */
+export interface ArtistSongs {
+  artist: string;
+  songs: string[];
+}
+
 /** One row from `yt-dlp` YouTube search (`ytsearchN:`), aligned with PiKaraoke-style discovery. */
 export interface YoutubeSearchResult {
   videoId: string;
@@ -299,6 +311,12 @@ export interface UserSettings {
    * model pool. `null` keeps audio-separator's default cache directory.
    */
   separatorModelDir: string | null;
+  /**
+   * The video sites a search asks, at least one. A first start picks Bilibili alone where the
+   * system's region is mainland China (YouTube cannot be reached there without help) and both
+   * elsewhere.
+   */
+  searchSources: MediaSearchSource[];
 }
 
 export interface JobProgressStage {
@@ -384,6 +402,10 @@ export interface AudioWorkflowApi {
   resolveStreamUrl?: (input: string) => Promise<string | null>;
   youtubeSearch: (query: string, opts?: { appendKaraoke?: boolean }) => Promise<YoutubeSearchResult[]>;
   bilibiliSearch: (query: string, opts?: { appendKaraoke?: boolean }) => Promise<YoutubeSearchResult[]>;
+  /** The search sources chosen in Settings, joined and ranked. `page` 2 and up bring the next results. */
+  mediaSearch: (query: string, opts?: { appendKaraoke?: boolean; page?: number }) => Promise<YoutubeSearchResult[]>;
+  /** The songs of the artist the text names, or `null` when it is not an artist's name. */
+  artistSongs: (query: string) => Promise<ArtistSongs | null>;
   getRoomStatus: () => Promise<RoomStatus>;
   enqueueRoomSong: (input: string, title: string, requestedBy: string) => Promise<RoomStatus>;
   startRoomQueueItem: (itemId: string) => Promise<RoomStatus>;
@@ -428,4 +450,6 @@ export interface UvrDetectionResult {
   currentSeparatorModelDir: string | null;
   /** Best-available model the CLI will pass to `--separator-model`. */
   preferredModel: string | null;
+  /** Whether the "keep backing vocals" model is installed. */
+  keepBackingAvailable: boolean;
 }
