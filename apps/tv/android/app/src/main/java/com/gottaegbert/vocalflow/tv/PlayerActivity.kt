@@ -65,6 +65,7 @@ class PlayerActivity : BaseActivity() {
     private lateinit var hint: TextView
     private lateinit var message: TextView
     private lateinit var scan: View
+    private lateinit var nextView: TextView
     private lateinit var scanCode: ImageView
     private lateinit var micPanel: MicPanel
     private lateinit var menu: StageMenu
@@ -125,11 +126,17 @@ class PlayerActivity : BaseActivity() {
     /** The stage is kept up although there is a picture. */
     private var stageOnly = false
     private var pictureOn = false
+    /** Whether this song's MV shows its own lyrics, as the server judged it; null while not known. */
+    private var mvLyrics: Boolean? = null
+    private var mvLyricsTold = false
     private var showing = false
     private var scanUrl: String? = null
     private var watcher: RoomWatcher? = null
 
     private val spectrum = Spectrum()
+    private val songGain = SongGain()
+    private val floatOut = FloatOut()
+    private var devicesSent = ""
     private val levels = FloatArray(Spectrum.BANDS)
     private var spectrumEpoch = -1
     private var spectrumStartUs = 0L
@@ -148,8 +155,29 @@ class PlayerActivity : BaseActivity() {
     private var awaitingPicture = false
     private var needsCopy = false
 
-    /** Requests already known to be ready, so each is announced once; null until first read. */
-    private var announced: MutableSet<String>? = null
+    /** The notices last shown and when, to keep them up when the next one follows at once. */
+    private var noteLines: List<String> = emptyList()
+    private var noteAt = 0L
+
+    /** When [queue] arrived, on the clock that does not jump, and how long the Mac usually takes over a new song. */
+    private var queueAt = 0L
+    private var makeSeconds = 0
+    private var studioUp = true
+
+    /** The volumes and settings a phone may change, as the menu and the panel hold them. */
+    private var remoteRows: List<StageMenu.Row> = emptyList()
+
+    /** The values of [remoteRows] as last sent to the server, to send them again when one changes. */
+    private var sentControls = ""
+
+    /** Says what changes in the phone queue during this song. */
+    private val roomNotes = RoomNotes()
+
+    /** The phone queue as last heard, for the line that names the next song. */
+    private var queue: List<RoomItem> = emptyList()
+
+    /** The song is in its last seconds: the next one is named out loud once. */
+    private var ending = false
 
     /** Repeats the report of what is on, so the server can tell a TV that went away from one singing. */
     private val heartbeat = object : Runnable {
@@ -182,9 +210,10 @@ class PlayerActivity : BaseActivity() {
         hint = findViewById(R.id.hint)
         message = findViewById(R.id.message)
         scan = findViewById(R.id.scan)
+        nextView = findViewById(R.id.nextUp)
         scanCode = findViewById(R.id.scanCode)
         micPanel = MicPanel(
-            this, findViewById(R.id.micPanel), ::routeSound,
+            this, findViewById(R.id.micPanel), ::routeSound, ::applySongLevel,
             pause = { player.isPlaying.also { player.pause() } },
             resume = { player.play() },
         )
@@ -200,7 +229,9 @@ class PlayerActivity : BaseActivity() {
         val hasOriginal = intent.getBooleanExtra(EXTRA_HAS_ORIGINAL, false)
         val videoCodec = intent.getStringExtra(EXTRA_VIDEO_CODEC)
         fallbackDurationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0)
-        lyricOffsetMs = prefs.getLong(KEY_OFFSET, 0)
+        // Song by song, like lyrics on or off: how far a song's lines are from its sound is that
+        // song's own fault. A song never adjusted starts from the one value kept before 0.9.1.
+        lyricOffsetMs = prefs.getLong(KEY_OFFSET_OF + id, prefs.getLong(KEY_OFFSET, 0))
         scanMode = prefs.getInt(KEY_SCAN, SCAN_TURNS)
         lyricSize = prefs.getInt(KEY_LYRIC_SIZE, 1).coerceIn(0, LYRIC_SIZES.size - 1)
         lyricView.scale = LYRIC_SIZES[lyricSize]
@@ -209,10 +240,12 @@ class PlayerActivity : BaseActivity() {
         stageOnly = prefs.getBoolean(KEY_STAGE_ONLY, false)
         stageStyle = prefs.getInt(KEY_STAGE_STYLE, 0).coerceIn(0, ShaderView.STYLES.size)
         dressStage()
-        // Remembered song by song: it is for the MVs that carry their own subtitles.
-        lyricView.shown = !prefs.getBoolean(KEY_LYRICS_OFF + id, false)
+        // Remembered song by song once switched; until then they give way to an MV that shows its own.
+        lyricView.shown = lyricsChoice() ?: true
         keyShift = prefs.getInt(KEY_SHIFT + id, 0).coerceIn(-KEY_RANGE, KEY_RANGE)
-        menu = StageMenu(this, findViewById(R.id.menuPanel), menuRows())
+        val rows = menuRows()
+        menu = StageMenu(this, findViewById(R.id.menuPanel), rows)
+        remoteRows = micPanel.remoteRows() + rows.filter { it.remote != null }
 
         findViewById<TextView>(R.id.title).text = title
         stage.title = title
@@ -247,10 +280,17 @@ class PlayerActivity : BaseActivity() {
                 DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(TeeAudioProcessor(SpectrumTap(spectrum))))
+                    .setAudioProcessorChain(
+                        ChainWithLast(
+                            DefaultAudioSink.DefaultAudioProcessorChain(songGain, TeeAudioProcessor(SpectrumTap(spectrum))),
+                            floatOut,
+                        ),
+                    )
                     .build()
         }
         player = ExoPlayer.Builder(this, renderers).build()
+        Boost.apply(this)
+        applySongLevel()
         applyKey()
         player.setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
@@ -264,6 +304,16 @@ class PlayerActivity : BaseActivity() {
         player.playWhenReady = false
         player.prepare()
         if (onlineVideo) findPicture()
+        if (hasVideo || onlineVideo) {
+            io.execute {
+                val own = runCatching { Api.mvLyrics(base, id) }.getOrNull()
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    mvLyrics = own
+                    showLyricsAsChosen()
+                }
+            }
+        }
 
         io.execute {
             val lines = runCatching { Api.lyrics(base, id) }.getOrDefault(emptyList())
@@ -276,6 +326,7 @@ class PlayerActivity : BaseActivity() {
         Choreographer.getInstance().postFrameCallback(frame)
         if (base.isEmpty()) return
         showing = true
+        Mic.onReport = ::sendDevices
         Mic.attach(this)
         watcher = RoomWatcher(base, ::onRoom, ::onCommand).also { it.start() }
         handler.post(heartbeat)
@@ -286,6 +337,7 @@ class PlayerActivity : BaseActivity() {
             menu.hide()
             micPanel.hide()
             Mic.detach()
+            Mic.onReport = null
         }
         showing = false
         Choreographer.getInstance().removeFrameCallback(frame)
@@ -353,6 +405,23 @@ class PlayerActivity : BaseActivity() {
             showScan()
             report()
         }
+    }
+
+    /** The song's own volume, set in the microphone panel. */
+    private fun applySongLevel() {
+        // Quieter than recorded is done on the 16-bit samples; louder is left to the last step,
+        // where it has the room the TV's volume leaves.
+        val gain = Levels.gain(Mic.songLevel(this))
+        songGain.gain = gain.coerceAtMost(1f)
+        floatOut.extra = gain.coerceAtLeast(1f)
+    }
+
+    /** Sends the TV's list of sound devices to the song server whenever it changes, so it can be read on the Mac. */
+    private fun sendDevices(text: String) {
+        if (text == devicesSent || base.isEmpty()) return
+        devicesSent = text
+        val to = base
+        thread(isDaemon = true) { runCatching { Api.diag(to, text) } }
     }
 
     /** Sends the song out of the output picked in the microphone panel, so it and the reverb come out together. */
@@ -429,8 +498,30 @@ class PlayerActivity : BaseActivity() {
         coverPicture()
     }
 
+    /** The lyrics on or off as someone switched them for this song, or null when nobody has. */
+    private fun lyricsChoice(): Boolean? =
+        if (prefs.contains(KEY_LYRICS_OFF + songId)) !prefs.getBoolean(KEY_LYRICS_OFF + songId, false) else null
+
+    /**
+     * The lyrics show unless they were switched off for this song, or, never switched, the MV on
+     * screen shows its own: two sets of words at once are hard to sing from. With the stage instead
+     * of the MV they come back.
+     */
+    private fun showLyricsAsChosen() {
+        val chosen = lyricsChoice()
+        val shown = chosen ?: !(mvLyrics == true && pictureOn && !stageOnly)
+        if (shown == lyricView.shown) return
+        lyricView.shown = shown
+        if (!shown && chosen == null && !mvLyricsTold) {
+            mvLyricsTold = true
+            showHud(getString(R.string.lyrics_mv_own))
+        }
+        report()
+    }
+
     /** Puts the stage over the picture or takes it away, as [stageOnly] and [pictureOn] say. */
     private fun coverPicture() {
+        showLyricsAsChosen()
         stageLayer.animate().cancel()
         if (pictureOn && !stageOnly) {
             stageLayer.animate().alpha(0f).setDuration(700).withEndAction { stageLayer.visibility = View.INVISIBLE }
@@ -544,36 +635,44 @@ class PlayerActivity : BaseActivity() {
                 skipIntro()
             }
         },
-        StageMenu.Row("歌词", "MV 自带字幕时可以隐藏，每首歌分别记住。", { if (lyricView.shown) "显示" else "隐藏" }) { toggleLyrics() },
-        StageMenu.Row("歌词大小", value = { LYRIC_SIZE_NAMES[lyricSize] }) { step ->
+        StageMenu.Row("歌词", "MV 里有歌词时会自动隐藏；在这里换了，这首歌就按你的来。", {
+            when {
+                lyricView.shown -> "显示"
+                lyricsChoice() == null -> "隐藏（MV 自带）"
+                else -> "隐藏"
+            }
+        }) { toggleLyrics() },
+        StageMenu.Row("歌词大小", value = { LYRIC_SIZE_NAMES[lyricSize] }, remote = "size") { step ->
             lyricSize = (lyricSize + (if (step == 0) 1 else step) + LYRIC_SIZES.size) % LYRIC_SIZES.size
             lyricView.scale = LYRIC_SIZES[lyricSize]
             prefs.edit().putInt(KEY_LYRIC_SIZE, lyricSize).apply()
         },
         StageMenu.Row(
-            "歌词偏移", "歌词比声音早就往后调，晚就往前调。每次 50 毫秒。",
+            "歌词偏移", "歌词比声音早就往后调，晚就往前调。每次 50 毫秒，只记在这首歌上。",
             { if (lyricOffsetMs == 0L) "◀　0　▶" else "◀　${if (lyricOffsetMs > 0) "延后" else "提前"} ${kotlin.math.abs(lyricOffsetMs)} 毫秒　▶" },
+            remote = "offset",
         ) { step ->
             if (step != 0) {
                 lyricOffsetMs = (lyricOffsetMs + step * OFFSET_STEP_MS).coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS)
-                prefs.edit().putLong(KEY_OFFSET, lyricOffsetMs).apply()
+                prefs.edit().putLong(KEY_OFFSET_OF + songId, lyricOffsetMs).apply()
             }
         },
         StageMenu.Row(
             "画面", "MV，或者随音乐动的舞台：条码、等高线、表盘、流光。选了舞台，之后的歌也不放 MV。",
             { "◀　${if (pictureChoice() < 0) "MV" else STAGE_NAMES[stageStyle]}　▶" },
+            remote = "picture",
         ) { step -> choosePicture(step) },
-        StageMenu.Row("歌词颜色", value = { "◀　${LyricView.COLOUR_NAMES[lyricView.colour]}　▶" }) { step ->
+        StageMenu.Row("歌词颜色", value = { "◀　${LyricView.COLOUR_NAMES[lyricView.colour]}　▶" }, remote = "colour") { step ->
             val count = LyricView.COLOURS.size
             lyricView.colour = (lyricView.colour + (if (step == 0) 1 else step) + count) % count
             prefs.edit().putInt(KEY_LYRIC_COLOUR, lyricView.colour).apply()
         },
-        StageMenu.Row("歌词样式", "唱过的部分怎么显示。", { "◀　${LyricView.LOOK_NAMES[lyricView.look]}　▶" }) { step ->
+        StageMenu.Row("歌词样式", "唱过的部分怎么显示。", { "◀　${LyricView.LOOK_NAMES[lyricView.look]}　▶" }, "look") { step ->
             val count = LyricView.LOOK_NAMES.size
             lyricView.look = (lyricView.look + (if (step == 0) 1 else step) + count) % count
             prefs.edit().putInt(KEY_LYRIC_LOOK, lyricView.look).apply()
         },
-        StageMenu.Row("点歌二维码", "演唱中二维码怎么出现。暂停时总会显示。", { SCAN_NAMES[scanMode] }) { step ->
+        StageMenu.Row("点歌二维码", "演唱中二维码怎么出现。暂停时总会显示。", { SCAN_NAMES[scanMode] }, "scan") { step ->
             scanMode = (scanMode + (if (step == 0) 1 else step) + SCAN_NAMES.size) % SCAN_NAMES.size
             prefs.edit().putInt(KEY_SCAN, scanMode).apply()
         },
@@ -589,7 +688,10 @@ class PlayerActivity : BaseActivity() {
                 playNextOrLeave()
             }
         },
-        StageMenu.Row("话筒混响", "接了 USB 声卡时，给话筒加混响。", { if (Mic.on(this)) "开　▶" else "关　▶" }) { step ->
+        StageMenu.Row(
+            "话筒和音量", "伴奏、人声、混响的音量分开调；接了 USB 声卡时给话筒加混响。",
+            { if (Mic.on(this)) "话筒开　▶" else "话筒关　▶" },
+        ) { step ->
             if (step >= 0) {
                 menu.hide()
                 micPanel.show()
@@ -678,6 +780,9 @@ class PlayerActivity : BaseActivity() {
         if (leaving) return
         leaving = true
         player.pause()  // a skipped song stops at once, not when the next one has been looked up
+        // What comes now, while it is looked up; nothing when the queue is empty and the list returns.
+        RoomNotes.nextUp(queue)?.let { showHud(getString(R.string.next_now, RoomNotes.brief(it.title)), sticky = true) }
+        showNext()
         io.execute {
             val next = runCatching {
                 val item = Api.room(base).queue.firstOrNull { it.songId != null } ?: return@runCatching null
@@ -700,14 +805,73 @@ class PlayerActivity : BaseActivity() {
             scanCode.setImageBitmap(room.remoteUrl?.let(::qrCode))
             showScan()
         }
-        val ready = room.queue.filter { it.songId != null }
-        val known = announced
-        if (known == null) {
-            announced = ready.mapTo(HashSet()) { it.id }
-            return
+        queue = room.queue
+        queueAt = SystemClock.elapsedRealtime()
+        makeSeconds = room.makeSeconds
+        studioUp = room.studio
+        showNext()
+        val lines = roomNotes.read(room.queue).takeLast(2).map { note ->
+            val title = RoomNotes.brief(note.item.title)
+            val who = note.item.requestedBy.ifBlank { getString(R.string.someone) }
+            when (note.kind) {
+                RoomNotes.Kind.ASKED -> {
+                    val ahead = RoomNotes.waiting(room.queue) - 1
+                    when {
+                        !studioUp -> getString(R.string.queue_asked_studio_hud, who, title)
+                        ahead > 0 -> getString(R.string.queue_asked_behind_hud, who, title, ahead)
+                        makeSeconds > 0 -> getString(R.string.queue_asked_eta_hud, who, title, RoomNotes.minutes(makeSeconds))
+                        else -> getString(R.string.queue_asked_hud, who, title)
+                    }
+                }
+                RoomNotes.Kind.STARTED ->
+                    if (makeSeconds > 0) getString(R.string.queue_started_eta_hud, title, RoomNotes.minutes(makeSeconds))
+                    else getString(R.string.queue_started_hud, title)
+                RoomNotes.Kind.ASKED_READY -> getString(R.string.queue_asked_ready_hud, who, title)
+                RoomNotes.Kind.READY -> getString(R.string.queue_ready_hud, title)
+                RoomNotes.Kind.FAILED -> getString(R.string.queue_failed_hud, title)
+            }
         }
-        val fresh = ready.firstOrNull { known.add(it.id) } ?: return
-        if (!offsetMode && !leaving) showHud(getString(R.string.queue_ready_hud, fresh.title), longer = true)
+        if (lines.isEmpty()) return
+        // Two changes that come one behind the other (a song is ready, the Mac begins the next)
+        // are said together; the second would otherwise wipe the first off the screen.
+        val at = SystemClock.elapsedRealtime()
+        noteLines = (if (at - noteAt < NOTES_TOGETHER_MS) noteLines + lines else lines).takeLast(2)
+        noteAt = at
+        if (!offsetMode && !leaving) showHud(noteLines.joinToString("\n"), longer = true)
+    }
+
+    /**
+     * The line in the corner that names the song after this one, or says that the Mac is still
+     * making what was asked for. Brighter in the song's last seconds.
+     */
+    private fun showNext() {
+        val next = RoomNotes.nextUp(queue)
+        val making = RoomNotes.waiting(queue)
+        val text = when {
+            next != null && next.requestedBy.isNotBlank() ->
+                getString(R.string.next_up_by, RoomNotes.brief(next.title, NEXT_TITLE), next.requestedBy)
+            next != null -> getString(R.string.next_up, RoomNotes.brief(next.title, NEXT_TITLE))
+            making > 0 -> makingText(making)
+            else -> null
+        }
+        nextView.text = text
+        nextView.setTextColor(getColor(if (ending && next != null) R.color.text else R.color.text_dim))
+        val wanted = text != null && started && !failed && !leaving && !micPanel.open && !menu.open
+        nextView.visibility = if (wanted) View.VISIBLE else View.GONE
+    }
+
+    /** What the corner says while the Mac makes a song and none is ready: which one, and about how long it still takes. */
+    private fun makingText(count: Int): String {
+        val item = RoomNotes.making(queue)
+            ?: return getString(if (studioUp) R.string.next_making else R.string.next_making_studio, count)
+        val title = RoomNotes.brief(item.title, NEXT_TITLE)
+        val ran = if (item.runningFor < 0) -1 else item.runningFor + ((SystemClock.elapsedRealtime() - queueAt) / 1000).toInt()
+        val line = when (val left = RoomNotes.minutesLeft(makeSeconds, ran)) {
+            -1 -> getString(R.string.next_making_still, title)
+            0 -> getString(R.string.next_making_soon, title)
+            else -> getString(R.string.next_making_left, title, left)
+        }
+        return if (count > 1) line + getString(R.string.next_making_more, count - 1) else line
     }
 
     /** A button pressed on a phone. */
@@ -726,8 +890,26 @@ class PlayerActivity : BaseActivity() {
             RoomWatcher.KEY_DOWN -> if (!failed) changeKey(-1)
             RoomWatcher.KEY_RESET -> if (!failed) changeKey(0)
             RoomWatcher.SKIP_INTRO -> if (!failed) skipIntro()
+            else -> if (action.startsWith(RoomWatcher.SET)) setFromPhone(action)
         }
     }
+
+    /** "set:<name>:<step>" from a phone: one step on a volume or a setting, said on screen and sent back. */
+    private fun setFromPhone(action: String) {
+        val parts = action.split(":")
+        val row = remoteRows.firstOrNull { it.remote == parts.getOrNull(1) } ?: return
+        val step = parts.getOrNull(2)?.toIntOrNull()?.coerceIn(-1, 1)?.takeIf { it != 0 } ?: return
+        row.change(step)
+        if (menu.open) menu.render()
+        if (!offsetMode) showHud("${row.label}　${plain(row.value())}")
+        report()
+    }
+
+    /** A row's value without the arrows the TV's menu draws round it. */
+    private fun plain(value: String) = value.replace("◀", "").replace("▶", "").trim()
+
+    private fun controls(): List<Api.Control> =
+        remoteRows.map { Api.Control(it.remote!!, it.label, plain(it.value()), if (it.remote in VOLUME_ROWS) "音量" else "显示") }
 
     /** Tells the server what is on, for the phones. */
     private fun report() {
@@ -740,7 +922,9 @@ class PlayerActivity : BaseActivity() {
         val key = keyShift
         val intro = started && skipTarget(player.currentPosition) != null
         skipOffered = intro
-        reports.execute { runCatching { Api.report(base, songId, songTitle, playing, original, canSwap, lyrics, key, intro) } }
+        val controls = controls()
+        sentControls = controls.joinToString("|") { it.value }
+        reports.execute { runCatching { Api.report(base, songId, songTitle, playing, original, canSwap, lyrics, key, intro, controls) } }
     }
 
     /** The code a phone scans to ask for songs: up as a song starts and whenever it is paused. */
@@ -749,6 +933,7 @@ class PlayerActivity : BaseActivity() {
         val wanted = scanUrl != null && started && !failed && !micPanel.open && !menu.open &&
             (intro || !player.isPlaying || turn)
         scan.visibility = if (wanted) View.VISIBLE else View.GONE
+        showNext()  // the same moments decide whether the corner line may show
     }
 
     /** Points the player at the audio track of the current [role]. */
@@ -784,8 +969,23 @@ class PlayerActivity : BaseActivity() {
         val second = position / 1000
         if (second != shownSecond) {
             shownSecond = second
-            if (started && (skipTarget(position) != null) != skipOffered) report()
+            // What the phones show is sent again when it changes: a break that can be skipped, or a
+            // volume or setting changed with the remote.
+            if (started && ((skipTarget(position) != null) != skipOffered ||
+                    remoteRows.joinToString("|") { plain(it.value()) } != sentControls)
+            ) report()
             clockView.text = "${clock(position)} / ${clock(duration)}"
+            // The time a song being made still needs counts down in the corner.
+            if (RoomNotes.nextUp(queue) == null && RoomNotes.making(queue) != null) showNext()
+            val last = started && duration > 0 && duration - position <= NEXT_WARN_MS
+            if (last != ending) {
+                ending = last
+                showNext()
+                val next = RoomNotes.nextUp(queue)
+                if (last && next != null && !offsetMode && !leaving && player.isPlaying) {
+                    showHud(getString(R.string.next_up, RoomNotes.brief(next.title)), longer = true)
+                }
+            }
         }
     }
 
@@ -893,7 +1093,7 @@ class PlayerActivity : BaseActivity() {
 
     private fun nudgeOffset(deltaMs: Long) {
         lyricOffsetMs = (lyricOffsetMs + deltaMs).coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS)
-        prefs.edit().putLong(KEY_OFFSET, lyricOffsetMs).apply()
+        prefs.edit().putLong(KEY_OFFSET_OF + songId, lyricOffsetMs).apply()
         showOffset()
     }
 
@@ -934,6 +1134,17 @@ class PlayerActivity : BaseActivity() {
     }
 
     companion object {
+        /** The rows of the phones' sheet that are volumes; the rest are about the picture and the lyrics. */
+        private val VOLUME_ROWS = setOf("song", "voice", "reverb", "total", "mic")
+
+        /** Notices that follow one another within this time are shown together. */
+        private const val NOTES_TOGETHER_MS = 4_000L
+
+        /** The song after this one is named this long before the end. */
+        private const val NEXT_WARN_MS = 20_000L
+
+        /** Characters of a title in the corner line. */
+        private const val NEXT_TITLE = 26
         private const val TAG = "VocalFlowTV"
         private const val EXTRA_BASE = "base"
         private const val EXTRA_ID = "id"
@@ -945,6 +1156,7 @@ class PlayerActivity : BaseActivity() {
         private const val EXTRA_VIDEO_CODEC = "videoCodec"
         private const val EXTRA_DURATION_MS = "durationMs"
         private const val KEY_OFFSET = "lyricOffsetMs"
+        private const val KEY_OFFSET_OF = "lyricOffsetMs:"
         private const val KEY_SCAN = "scanMode"
         private const val KEY_STAGE_ONLY = "stageOnly"
         private const val KEY_STAGE_STYLE = "stageStyle"

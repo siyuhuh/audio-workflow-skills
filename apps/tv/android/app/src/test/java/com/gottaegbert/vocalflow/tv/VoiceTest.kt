@@ -92,6 +92,20 @@ class VoiceTest {
     }
 
     @Test
+    fun `the strong range is louder than full and does not clip`() {
+        val noise = Random(7)
+        val voice = FloatArray(rate * 3) { (noise.nextGaussian() * 0.1).toFloat() }
+        val full = rms(run(VoiceFx(rate).apply { amount = 1f }, 3.0) { voice[it] }, 1.0, 3.0)
+        val top = run(VoiceFx(rate).apply { amount = VoiceFx.MAX_AMOUNT }, 3.0) { voice[it] }
+        val more = db(rms(top, 1.0, 3.0) / full)
+        println("reverb at the top of the strong range: ${"%.1f".format(more)} dB over full")
+        assertTrue(more in 5.0..12.0)
+        assertTrue(top.all { abs(it) <= 1f })
+        val past = run(VoiceFx(rate).apply { amount = 9f }, 3.0) { voice[it] }
+        assertEquals(rms(top, 1.0, 3.0), rms(past, 1.0, 3.0), 1e-6)
+    }
+
+    @Test
     fun `room noise does not open the gate`() {
         val noise = Random(1)
         val out = run(VoiceFx(rate).apply { dry = true }, 1.0) { (noise.nextGaussian() * 0.0006).toFloat() }

@@ -13,7 +13,11 @@ import android.widget.TextView
  * or the confirm key (a step of 0).
  */
 class StageMenu(private val activity: Activity, private val root: View, private val rows: List<Row>) {
-    class Row(val label: String, val hint: String? = null, val value: () -> String, val change: (step: Int) -> Unit)
+    /** A row with a [remote] name is also offered to the phones, which step it by -1 or 1. */
+    class Row(
+        val label: String, val hint: String? = null, val value: () -> String, val remote: String? = null,
+        val change: (step: Int) -> Unit,
+    )
 
     private val hint: TextView = root.findViewById(R.id.menuHint)
     private val lines = ArrayList<View>()

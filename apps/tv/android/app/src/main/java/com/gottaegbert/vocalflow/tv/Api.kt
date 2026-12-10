@@ -1,5 +1,6 @@
 package com.gottaegbert.vocalflow.tv
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -41,10 +42,18 @@ class RoomItem(
     val requestedBy: String,
     val status: String,
     val songId: String?,
+    /** Seconds the Mac has been making this one when the queue was sent; -1 when it is not being made. */
+    val runningFor: Int = -1,
 )
 
 /** The song queue. [remoteUrl] is the page a phone opens to ask for songs. */
-class Room(val version: Long, val remoteUrl: String?, val queue: List<RoomItem>)
+class Room(
+    val version: Long, val remoteUrl: String?, val queue: List<RoomItem>,
+    /** How long the Mac usually takes to make a new song, in seconds; 0 when the server does not say. */
+    val makeSeconds: Int = 0,
+    /** VocalFlow Studio answers on the Mac; without it no new song is made. */
+    val studio: Boolean = true,
+)
 
 /** What the server hands a waiting TV: the queue, and the buttons pressed on phones since [seq] was last read. */
 class TvPoll(val room: Room, val seq: Long, val commands: List<String>)
@@ -105,9 +114,14 @@ object Api {
                 requestedBy = item.optString("requestedBy"),
                 status = item.optString("status"),
                 songId = if (item.isNull("songId")) null else item.getString("songId"),
+                runningFor = if (item.isNull("runningFor")) -1 else item.optInt("runningFor", -1),
             )
         }
-        return Room(o.optLong("version"), if (o.isNull("remoteUrl")) null else o.getString("remoteUrl"), queue)
+        return Room(
+            o.optLong("version"), if (o.isNull("remoteUrl")) null else o.getString("remoteUrl"), queue,
+            o.optInt("makeSeconds", 0),
+            o.optBoolean("studio", true),
+        )
     }
 
     /** Tells the server this request is being sung, so it leaves the queue. */
@@ -117,6 +131,7 @@ object Api {
     fun report(
         base: String, songId: String?, title: String = "", playing: Boolean = false, original: Boolean = false,
         canSwap: Boolean = false, lyrics: Boolean = true, key: Int = 0, intro: Boolean = false,
+        controls: List<Control> = emptyList(),
     ) =
         post(
             "$base/api/tv/state",
@@ -128,8 +143,25 @@ object Api {
                 .put("canSwap", canSwap)
                 .put("lyrics", lyrics)
                 .put("key", key)
-                .put("intro", intro),
+                .put("intro", intro)
+                .put(
+                    "controls",
+                    JSONArray().also { list ->
+                        for (control in controls) {
+                            list.put(
+                                JSONObject().put("id", control.id).put("label", control.label)
+                                    .put("value", control.value).put("group", control.group),
+                            )
+                        }
+                    },
+                ),
         )
+
+    /** A volume or a setting of the stage that a phone may step up or down. */
+    class Control(val id: String, val label: String, val value: String, val group: String)
+
+    /** Hands the server the TV's list of sound devices and what the microphone is doing, to keep and to log. */
+    fun diag(base: String, text: String) = post("$base/api/tv/diag", JSONObject().put("text", text))
 
     /**
      * The address of a song's online MV, or null when it has none. The server may need some seconds
@@ -143,6 +175,20 @@ object Api {
                 "pending" -> Unit
                 else -> return null
             }
+        }
+        return null
+    }
+
+    /**
+     * Whether the song's MV shows its own lyrics: true, false, or null when the server cannot tell.
+     * The first time a song is asked about, the server reads some pictures of its MV, which can take
+     * a minute when the MV still has to be found.
+     */
+    fun mvLyrics(base: String, songId: String): Boolean? {
+        repeat(3) {
+            val o = JSONObject(get("$base/api/songs/$songId/mv-lyrics?wait=25", 35_000))
+            if (!o.isNull("captions")) return o.getBoolean("captions")
+            if (!o.optBoolean("checking")) return null
         }
         return null
     }

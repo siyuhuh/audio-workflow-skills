@@ -4,6 +4,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.tanh
 
@@ -149,7 +150,11 @@ class VoiceFx(sampleRate: Int) {
     private val reverb = Reverb(sampleRate)
     private val guard = HowlGuard(sampleRate)
 
-    /** Reverb amount, 0 to 1. */
+    /**
+     * Reverb amount, 0 to [MAX_AMOUNT]. Up to 1 it grows louder and longer together. Above 1 is
+     * the strong range: [BOOST_DB] decibels louder at the top and a hall-length tail, for a room
+     * where the song is loud. The louder it is, the sooner the speakers whistle into the microphone.
+     */
     @Volatile
     var amount = 0.5f
 
@@ -157,9 +162,18 @@ class VoiceFx(sampleRate: Int) {
     @Volatile
     var dry = false
 
+    /** How loud the voice itself is sent out, as a factor; 1 leaves it as the microphone gave it. */
+    @Volatile
+    var voiceGain = 1f
+
     /** The loudest recent input, 0 to 1, for a meter. */
     @Volatile
     var level = 0f
+        private set
+
+    /** The loudest input since this effect was made, 0 to 1: whether the microphone was heard at all. */
+    @Volatile
+    var loudest = 0f
         private set
 
     val howling: Boolean get() = guard.howling
@@ -188,11 +202,15 @@ class VoiceFx(sampleRate: Int) {
 
     /** Turns [frames] microphone samples from [input] into [frames] left-right pairs in [output]. */
     fun process(input: FloatArray, frames: Int, output: FloatArray) {
-        val amount = amount.coerceIn(0f, 1f)
-        // More reverb is both louder and longer: a tail of about 1.2 s at the bottom, 2.6 s at the top.
-        reverb.feedback = 0.84f + 0.08f * amount
-        val wet = WET_GAIN * amount.pow(1.1f)
+        val amount = amount.coerceIn(0f, MAX_AMOUNT)
+        val usual = min(amount, 1f)
+        val strong = (amount - usual) / (MAX_AMOUNT - 1f)  // 0 to 1 across the strong range
+        // More reverb is both louder and longer: a tail of about 1.2 s at the bottom, 2.6 s at 1,
+        // and longer still in the strong range.
+        reverb.feedback = 0.84f + 0.08f * usual + 0.02f * strong
+        val wet = WET_GAIN * usual.pow(1.1f) * 10f.pow(strong * BOOST_DB / 20f)
         val dry = dry
+        val voiceGain = voiceGain
         for (i in 0 until frames) {
             val x = input[i]
             peak = max(abs(x), peak * levelFall)
@@ -211,11 +229,12 @@ class VoiceFx(sampleRate: Int) {
             sendY = sendCut * (sendY + voice - sendX)
             sendX = voice
             reverb.process(sendY)
-            val direct = if (dry) voice else 0f
+            val direct = if (dry) voice * voiceGain else 0f
             output[i * 2] = limit(direct + reverb.left * wet * duck)
             output[i * 2 + 1] = limit(direct + reverb.right * wet * duck)
         }
         level = peak
+        if (peak > loudest) loudest = peak
     }
 
     private fun limit(x: Float): Float {
@@ -225,11 +244,17 @@ class VoiceFx(sampleRate: Int) {
         return if (x < 0) -bent else bent
     }
 
-    private companion object {
-        const val WET_GAIN = 1.7f
-        const val GATE_OPEN = 0.004f  // about -48 dB of full scale
-        const val DUCKED = 0.15f
-        const val KNEE = 0.7f
+    companion object {
+        /** The top of [amount]. */
+        const val MAX_AMOUNT = 1.5f
+
+        /** How much louder the reverb is at [MAX_AMOUNT] than at 1, in decibels. */
+        const val BOOST_DB = 8f
+
+        private const val WET_GAIN = 1.7f
+        private const val GATE_OPEN = 0.004f  // about -48 dB of full scale
+        private const val DUCKED = 0.15f
+        private const val KNEE = 0.7f
 
         /** The coefficient of a one-pole high-pass at [hz]. */
         fun pole(sampleRate: Int, hz: Double): Float = (1.0 / (1.0 + 2.0 * PI * hz / sampleRate)).toFloat()

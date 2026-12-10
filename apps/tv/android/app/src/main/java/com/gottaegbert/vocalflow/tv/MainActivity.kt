@@ -53,6 +53,16 @@ class MainActivity : BaseActivity() {
     private var watcher: RoomWatcher? = null
 
     private var resumed = false
+
+    /**
+     * True while the screen says the Mac was not found or did not answer. The Mac comes back by
+     * itself (it restarts, its song server takes minutes to start), so the search is repeated
+     * until it is found; nobody should have to press a key for that.
+     */
+    private var lost = false
+    private var searching = false
+    private val main = Handler(Looper.getMainLooper())
+    private val searchAgain = Runnable { if (resumed && lost && !searching) load(quiet = true) }
     private var starting = false
     private var shownRemoteUrl: String? = null
     private var shownQueue = ""
@@ -100,10 +110,12 @@ class MainActivity : BaseActivity() {
         starting = false
         readiness = null
         watch()
+        if (lost) main.postDelayed(searchAgain, SEARCH_AGAIN_MS)
     }
 
     override fun onPause() {
         resumed = false
+        main.removeCallbacks(searchAgain)
         watcher?.stop()
         watcher = null
         super.onPause()
@@ -194,14 +206,20 @@ class MainActivity : BaseActivity() {
         return if (side > COVER_SIDE) Bitmap.createScaledBitmap(square, COVER_SIDE, COVER_SIDE, true) else square
     }
 
-    private fun load() {
+    /** `quiet` leaves the screen as it is while looking: the repeat of a search that found nothing. */
+    private fun load(quiet: Boolean = false) {
         val hadSongs = adapter.itemCount > 0
-        if (!hadSongs) show(loading)
+        if (!hadSongs && !quiet) show(loading)
+        main.removeCallbacks(searchAgain)
+        searching = true
         io.execute {
             val found = finder.find()
             val songs = found?.let { runCatching { Api.songs(it) }.getOrNull() }
             runOnUiThread {
+                searching = false
                 if (isDestroyed) return@runOnUiThread
+                lost = found == null || songs == null
+                if (lost && resumed) main.postDelayed(searchAgain, SEARCH_AGAIN_MS)
                 if (found != base) {
                     watcher?.stop()
                     watcher = null
@@ -328,8 +346,10 @@ class MainActivity : BaseActivity() {
         emptyTitle.setText(title)
         emptyDetail.text = detail
         status.text = statusText.removePrefix("http://")
+        val shown = empty.visibility == View.VISIBLE
         show(empty)
-        findViewById<View>(R.id.retry).requestFocus()
+        // A repeated search keeps the focus where the viewer left it.
+        if (!shown) findViewById<View>(R.id.retry).requestFocus()
     }
 
     private fun askAddress() {
@@ -437,6 +457,9 @@ class MainActivity : BaseActivity() {
 
 /** The side of a cover as the pile keeps it, in pixels: enough for a record half the screen wide, seen at a slant. */
 private const val COVER_SIDE = 384
+
+/** How long after a search that found no Mac the next one starts. A search itself takes up to about 10 s. */
+private const val SEARCH_AGAIN_MS = 12_000L
 
 /** 83000 → "1:23". */
 fun clock(ms: Long): String {

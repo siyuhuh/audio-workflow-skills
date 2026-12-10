@@ -66,6 +66,9 @@ class RoomWatcher(
         const val KEY_RESET = "keyreset"
         const val SKIP_INTRO = "intro"
 
+        /** "set:<name>:<step>": one step, -1 or 1, on a volume or a setting the TV offered. */
+        const val SET = "set:"
+
         private const val WAIT_SECONDS = 25
         private const val RETRY_MS = 3000L
     }

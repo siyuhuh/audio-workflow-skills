@@ -28,22 +28,34 @@ import android.util.Log
  *
  * Android's own recorder and player in their low-latency mode, not a native audio library: on a TV
  * of this age both end up on the same path, and the app stays free of the NDK.
+ *
+ * Which input is read can be picked in the panel (a USB sound card comes first when nothing is
+ * picked), and so can which of a card's first two inputs carries the microphone ([MicChannel]).
+ * [describe] lists what the TV offers and what is in use, for the panel and for the song server's log.
  */
 object Mic {
     enum class State { OFF, NO_PERMISSION, NO_INPUT, RUNNING, FAILED }
 
     class Status(
         val state: State,
+        /** The input the app asked for. */
         val input: String = "",
         val output: String = "",
         val sampleRate: Int = 0,
         val block: Int = 0,
         val detail: String = "",
+        /** The input Android says it is reading, which may differ from [input]; empty when it does not say. */
+        val routed: String = "",
+        /** How many inputs arrive side by side (1 or 2) and which of them is used ([MicChannel]). */
+        val channels: Int = 1,
+        val channel: Int = MicChannel.ONE,
     )
 
     private const val TAG = "VocalFlowTV"
     private const val PREFS = "mic"
-    const val MAX_AMOUNT = 10
+    /** Reverb steps. [FULL_AMOUNT] is where the usual range ends; the steps above it are the strong range. */
+    const val MAX_AMOUNT = 15
+    const val FULL_AMOUNT = 10
 
     private val main = Handler(Looper.getMainLooper())
     private var app: Context? = null
@@ -57,8 +69,19 @@ object Mic {
     /** Called on the main thread when [status] or the list of devices changes. */
     var onChange: (() -> Unit)? = null
 
+    /** Called on the main thread with [describe] whenever [status] or the list of devices changes. */
+    var onReport: ((String) -> Unit)? = null
+
     /** The loudest recent input, 0 to 1. */
     val level: Float get() = engine?.fx?.level ?: 0f
+
+    /** The loudest the microphone was during the run before this one; -1 before any run has ended. */
+    @Volatile
+    var heardLast = -1f
+
+    /** The loudest recent sample of the card's input 1 and input 2, 0 to 1 each. */
+    val peakOne: Float get() = engine?.peakOne ?: 0f
+    val peakTwo: Float get() = engine?.peakTwo ?: 0f
     val howling: Boolean get() = engine?.fx?.howling ?: false
     val measuring: Boolean get() = engine?.probe != null
 
@@ -87,12 +110,24 @@ object Mic {
 
     fun setAmount(context: Context, amount: Int) {
         prefs(context).edit().putInt("amount", amount.coerceIn(0, MAX_AMOUNT)).apply()
-        engine?.fx?.amount = amount(context) / MAX_AMOUNT.toFloat()
+        engine?.fx?.amount = amount(context) / FULL_AMOUNT.toFloat()
     }
 
     fun setDry(context: Context, dry: Boolean) {
         prefs(context).edit().putBoolean("dry", dry).apply()
         engine?.fx?.dry = dry
+    }
+
+    /** The song's and the voice's own volume, as [Levels] steps. */
+    fun songLevel(context: Context) = prefs(context).getInt("songLevel", Levels.UNITY)
+    fun voiceLevel(context: Context) = prefs(context).getInt("voiceLevel", Levels.UNITY)
+
+    fun setSongLevel(context: Context, level: Int) =
+        prefs(context).edit().putInt("songLevel", level.coerceIn(0, Levels.MAX)).apply()
+
+    fun setVoiceLevel(context: Context, level: Int) {
+        prefs(context).edit().putInt("voiceLevel", level.coerceIn(0, Levels.MAX)).apply()
+        engine?.fx?.voiceGain = Levels.gain(voiceLevel(context))
     }
 
     fun permitted(context: Context) =
@@ -130,18 +165,107 @@ object Mic {
         else -> null
     }
 
-    /** A USB sound card when there is one, otherwise whatever microphone the TV has. */
-    private fun input(context: Context): AudioDeviceInfo? {
-        val inputs = audio(context).getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.isSource }
-        val usb = setOf(AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET)
-        val other = setOf(AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_LINE_ANALOG)
-        return inputs.firstOrNull { it.type in usb } ?: inputs.firstOrNull { it.type in other }
+    // -- where the voice comes from ------------------------------------------
+
+    private val usbTypes = setOf(
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY,
+    )
+    private val ownTypes = listOf(
+        AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_LINE_ANALOG,
+    )
+
+    /** Inputs nobody sings into: tuners, calls, the TV's copy of its own sound, HDMI. */
+    private val notMicrophones = setOf(
+        AudioDeviceInfo.TYPE_FM_TUNER, AudioDeviceInfo.TYPE_TV_TUNER, AudioDeviceInfo.TYPE_TELEPHONY,
+        AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, 25, // 25: REMOTE_SUBMIX, not public before API 31
+    )
+
+    private fun allInputs(context: Context): List<AudioDeviceInfo> =
+        audio(context).getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.isSource }
+
+    /** The inputs the panel offers, sound cards first. */
+    fun inputs(context: Context): List<AudioDeviceInfo> =
+        allInputs(context).filter { it.type !in notMicrophones }.distinctBy { key(it) }
+            .sortedBy { if (it.type in usbTypes) 0 else 1 }
+
+    /** The input picked in the panel while it is plugged in, or null to let the app choose. */
+    fun chosenInput(context: Context): AudioDeviceInfo? {
+        val wanted = prefs(context).getString("input", "") ?: ""
+        return if (wanted.isEmpty()) null else inputs(context).firstOrNull { key(it) == wanted }
     }
 
-    private fun inputName(device: AudioDeviceInfo) = when (device.type) {
-        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB 声卡 ${device.productName}".trim()
+    fun setInput(context: Context, device: AudioDeviceInfo?) {
+        prefs(context).edit().putString("input", device?.let(::key) ?: "").apply()
+        apply()
+    }
+
+    /** Which of a card's inputs has the microphone: a [MicChannel] choice. */
+    fun channelChoice(context: Context) = prefs(context).getInt("channel", MicChannel.AUTO)
+
+    fun setChannel(context: Context, choice: Int) {
+        prefs(context).edit().putInt("channel", choice).apply()
+        apply()
+    }
+
+    /** The picked input; else a USB sound card when there is one; else whatever microphone the TV has. */
+    private fun input(context: Context): AudioDeviceInfo? {
+        chosenInput(context)?.let { return it }
+        val inputs = allInputs(context)
+        return inputs.firstOrNull { it.type in usbTypes }
+            ?: ownTypes.firstNotNullOfOrNull { type -> inputs.firstOrNull { it.type == type } }
+    }
+
+    fun inputName(device: AudioDeviceInfo): String = when (device.type) {
+        in usbTypes -> "USB 声卡 ${device.productName}".trim()
         AudioDeviceInfo.TYPE_BUILTIN_MIC -> "电视自带话筒"
-        else -> "话筒 ${device.productName}".trim()
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "耳机孔话筒"
+        AudioDeviceInfo.TYPE_LINE_ANALOG -> "线路输入"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "蓝牙话筒 ${device.productName}（延迟大）".trim()
+        else -> "输入 ${device.productName}（类型 ${device.type}）"
+    }
+
+    /**
+     * Everything about the sound devices that decides what the microphone does, as lines of text:
+     * what the TV offers, what was picked and what is running. The panel shows it and the song
+     * server keeps it, so it can be read from the Mac.
+     */
+    fun describe(context: Context): String {
+        fun numbers(values: IntArray) = if (values.isEmpty()) "不限" else values.joinToString("/")
+        val lines = ArrayList<String>()
+        lines += "${Build.MODEL}　Android ${Build.VERSION.RELEASE}"
+        lines += "输入设备："
+        val inputs = allInputs(context)
+        if (inputs.isEmpty()) lines += "　（电视没有列出任何输入）"
+        for (device in inputs) {
+            lines += "　${inputName(device)}　类型 ${device.type}　声道 ${numbers(device.channelCounts)}　" +
+                "采样率 ${numbers(device.sampleRates)}"
+        }
+        lines += "输出设备："
+        for (device in audio(context).getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.isSink }) {
+            lines += "　${outputName(device) ?: "输出 ${device.productName}"}　类型 ${device.type}　声道 ${numbers(device.channelCounts)}"
+        }
+        val now = status
+        lines += when (now.state) {
+            State.OFF -> "话筒：没开"
+            State.NO_PERMISSION -> "话筒：没有使用话筒的许可"
+            State.NO_INPUT -> "话筒：没找到输入"
+            State.FAILED -> "话筒：没打开（${now.detail}）"
+            State.RUNNING -> "话筒：要的是 ${now.input}，系统接的是 ${now.routed.ifEmpty { "没说" }}；${now.sampleRate} Hz，" +
+                "收到 ${now.channels} 路，用${MicChannel.name(now.channel)}，每块 ${now.block} 帧；出声 ${now.output}"
+        }
+        lines += "选择：输入 ${chosenInput(context)?.let(::inputName) ?: "自动"}，声道 ${MicChannel.name(channelChoice(context))}，" +
+            "${if (dry(context)) "人声和混响" else "只出混响"}，混响 ${amount(context)}，人声 ${Levels.label(voiceLevel(context))}，" +
+            "伴奏 ${Levels.label(songLevel(context))}"
+        val manager = audio(context)
+        lines += "电视音量：${manager.getStreamVolume(AudioManager.STREAM_MUSIC)} / " +
+            "${manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}${if (manager.isVolumeFixed) "（固定）" else ""}，" +
+            "压低 ${Boost.held(context)} dB，App 补 ${Boost.now(context)} dB（想要 ${Boost.asked(context)}）"
+        val heard = engine?.fx?.loudest ?: -1f
+        lines += "话筒听到的最响：这次 ${if (heard < 0) "没开" else Levels.decibels(heard)}，" +
+            "上一次 ${if (heardLast < 0) "没有记录" else Levels.decibels(heardLast)}"
+        val delay = latency(context)
+        lines += if (delay >= 0) "上次测的延迟：约 $delay 毫秒" else "延迟：还没测"
+        return lines.joinToString("\n")
     }
 
     // -- running -------------------------------------------------------------
@@ -164,13 +288,17 @@ object Mic {
     }
 
     private fun wanted(context: Context): String =
-        if (!on(context)) "off" else "${permitted(context)}|${input(context)?.id}|${chosenOutput(context)?.id}"
+        if (!on(context)) "off"
+        else "${permitted(context)}|${input(context)?.id}|${channelChoice(context)}|${chosenOutput(context)?.id}"
 
     /** Restarts the engine only when a device came or went that it should use, so one song runs into the next. */
     private fun follow() {
         val context = app ?: return
         if (holders > 0 && wanted(context) != setup) apply()
-        main.post { onChange?.invoke() }
+        main.post {
+            onChange?.invoke()
+            onReport?.invoke(describe(context))
+        }
     }
 
     /** Starts, restarts or stops the engine to match the settings and the devices there are now. */
@@ -187,13 +315,14 @@ object Mic {
                 if (input == null) {
                     report(Status(State.NO_INPUT))
                 } else {
-                    engine = Engine(context, input, chosenOutput(context)).also { it.start() }
+                    engine = Engine(context, input, chosenOutput(context), channelChoice(context)).also { it.start() }
                 }
             }
         }
     }
 
     private fun stop() {
+        engine?.fx?.let { heardLast = it.loudest }
         engine?.let {
             it.running = false
             it.join(600)
@@ -205,6 +334,7 @@ object Mic {
         main.post {
             status = next
             onChange?.invoke()
+            app?.let { onReport?.invoke(describe(it)) }
         }
     }
 
@@ -225,7 +355,9 @@ object Mic {
         running.probe = LatencyProbe(running.sampleRate)
     }
 
-    private class Engine(val context: Context, val input: AudioDeviceInfo, val output: AudioDeviceInfo?) : Thread("mic") {
+    private class Engine(
+        val context: Context, val input: AudioDeviceInfo, val output: AudioDeviceInfo?, val channelChoice: Int,
+    ) : Thread("mic") {
         @Volatile
         var running = true
 
@@ -236,6 +368,31 @@ object Mic {
         var probe: LatencyProbe? = null
         var probeDone: ((Int?) -> Unit)? = null
         var sampleRate = 48_000
+
+        @Volatile
+        var peakOne = 0f
+
+        @Volatile
+        var peakTwo = 0f
+
+        /** A recorder for [channels] inputs side by side, or null when the TV will not give that many. */
+        private fun recorder(source: Int, channels: Int, block: Int): AudioRecord? {
+            val mask = if (channels == 2) AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
+            return try {
+                val format = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate).setChannelMask(mask).build()
+                val bytes = maxOf(
+                    AudioRecord.getMinBufferSize(sampleRate, mask, AudioFormat.ENCODING_PCM_16BIT),
+                    block * 2 * 2 * channels,
+                )
+                val record = AudioRecord.Builder().setAudioSource(source).setAudioFormat(format)
+                    .setBufferSizeInBytes(bytes).build()
+                if (record.state == AudioRecord.STATE_INITIALIZED) record else null.also { record.release() }
+            } catch (error: Exception) {
+                Log.w(TAG, "mic: no recorder for $channels inputs", error)
+                null
+            }
+        }
 
         override fun run() {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -250,21 +407,22 @@ object Mic {
                 // A source without the phone-call treatment (gain riding, noise removal), where the TV has one.
                 val raw = manager.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
                 val source = if (raw) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION
-                val inFormat = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build()
-                val inBytes = maxOf(
-                    AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT),
-                    block * 2 * 2,
-                )
-                record = AudioRecord.Builder().setAudioSource(source).setAudioFormat(inFormat)
-                    .setBufferSizeInBytes(inBytes).build()
-                record.preferredDevice = input
+                // A sound card sends its inputs side by side; two are asked for, so that the one with
+                // the microphone can be picked and a card's further inputs (its loopback) are left alone.
+                val two = input.type in usbTypes && input.channelCounts.let { it.isEmpty() || it.any { n -> n >= 2 } }
+                record = (if (two) recorder(source, 2, block) else null) ?: recorder(source, 1, block)
+                    ?: throw IllegalStateException("电视不给这个输入")
+                val channels = record.channelCount.coerceIn(1, 2)
+                val channel = MicChannel.resolve(channelChoice, input.productName?.toString() ?: "", channels == 2)
+                val accepted = record.setPreferredDevice(input)
 
-                val outFormat = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                // Floating-point samples, so the voice and reverb can be made louder by what the app
+                // adds for the TV's volume, like the song (see Boost).
+                val outFormat = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                     .setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
                 val outBytes = maxOf(
-                    AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT),
-                    block * 2 * 4,
+                    AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_FLOAT),
+                    block * 2 * 4 * 2,
                 )
                 val builder = AudioTrack.Builder()
                     .setAudioAttributes(
@@ -279,25 +437,41 @@ object Mic {
                 track.setBufferSizeInFrames(block * 2)
 
                 val voice = VoiceFx(sampleRate)
-                voice.amount = amount(context) / MAX_AMOUNT.toFloat()
+                voice.amount = amount(context) / FULL_AMOUNT.toFloat()
                 voice.dry = dry(context)
+                voice.voiceGain = Levels.gain(voiceLevel(context))
                 record.startRecording()
                 if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IllegalStateException("话筒被别的程序占着")
                 track.play()
                 fx = voice
                 val outName = (track.routedDevice ?: output)?.let(::outputName) ?: "跟随电视"
-                report(Status(Mic.State.RUNNING, inputName(input), outName, sampleRate, block))
-                Log.i(TAG, "mic: ${input.productName} at $sampleRate Hz, blocks of $block, raw source $raw, " +
+                val routed = record.routedDevice?.let(::inputName) ?: ""
+                report(
+                    Status(
+                        Mic.State.RUNNING, inputName(input), outName, sampleRate, block,
+                        routed = routed, channels = channels, channel = channel,
+                    ),
+                )
+                Log.i(TAG, "mic: ${input.productName} (asked for: $accepted, reading: $routed) at $sampleRate Hz, " +
+                    "$channels inputs, using ${MicChannel.name(channel)}, blocks of $block, raw source $raw, " +
                     "player buffer ${track.bufferSizeInFrames} frames, out ${track.routedDevice?.productName}")
 
-                val heard = ShortArray(block)
+                val peakFall = 0.9f
+                val heard = ShortArray(block * channels)
                 val mono = FloatArray(block)
                 val stereo = FloatArray(block * 2)
-                val played = ShortArray(block * 2)
                 while (running) {
-                    val frames = record.read(heard, 0, block)
+                    val frames = record.read(heard, 0, block * channels) / channels
                     if (frames <= 0) throw IllegalStateException("话筒断开了")
-                    for (i in 0 until frames) mono[i] = heard[i] / 32768f
+                    var one = 0
+                    var two = 0
+                    for (i in 0 until frames) {
+                        one = maxOf(one, kotlin.math.abs(heard[i * channels].toInt()))
+                        if (channels == 2) two = maxOf(two, kotlin.math.abs(heard[i * channels + 1].toInt()))
+                    }
+                    peakOne = maxOf(one / 32768f, peakOne * peakFall)
+                    peakTwo = maxOf(two / 32768f, peakTwo * peakFall)
+                    MicChannel.pick(heard, frames, channels, channel, mono)
                     val timing = probe
                     if (timing == null) {
                         voice.process(mono, frames, stereo)
@@ -310,13 +484,15 @@ object Mic {
                             main.post { probeDone?.invoke(result) }
                         }
                     }
-                    for (i in 0 until frames * 2) played[i] = (stereo[i] * 32767f).toInt().toShort()
-                    track.write(played, 0, frames * 2)
+                    val boost = Boost.gain
+                    if (boost != 1f) for (i in 0 until frames * 2) stereo[i] *= boost
+                    track.write(stereo, 0, frames * 2, AudioTrack.WRITE_BLOCKING)
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "mic stopped", error)
                 if (running) report(Status(Mic.State.FAILED, detail = error.message ?: error.javaClass.simpleName))
             } finally {
+                fx?.let { heardLast = it.loudest }
                 fx = null
                 runCatching { record?.stop() }
                 runCatching { record?.release() }

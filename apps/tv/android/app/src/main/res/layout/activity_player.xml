@@ -149,6 +149,23 @@
         android:textSize="12sp"
         android:visibility="gone" />
 
+    <!-- The song after this one, or how many the Mac is still making. Opposite the clock. -->
+    <TextView
+        android:id="@+id/nextUp"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="32dp"
+        android:layout_marginBottom="20dp"
+        android:ellipsize="end"
+        android:maxWidth="420dp"
+        android:shadowColor="#CC000000"
+        android:shadowRadius="6"
+        android:singleLine="true"
+        android:textColor="@color/text_dim"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/clock"
         android:layout_width="wrap_content"
@@ -207,7 +224,7 @@
     <!-- The microphone and its reverb, reached from the menu. -->
     <LinearLayout
         android:id="@+id/micPanel"
-        android:layout_width="340dp"
+        android:layout_width="380dp"
         android:layout_height="wrap_content"
         android:layout_gravity="end|center_vertical"
         android:layout_marginEnd="24dp"
@@ -251,6 +268,18 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical" />
+
+        <!-- Every sound device the TV offers, in place of the rows. -->
+        <TextView
+            android:id="@+id/micDevices"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:layout_marginEnd="18dp"
+            android:lineSpacingExtra="2dp"
+            android:textColor="@color/text"
+            android:textSize="10sp"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/micHint"

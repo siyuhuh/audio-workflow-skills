@@ -4,7 +4,7 @@
     <string name="finding">正在找 Mac 上的 VocalFlow…</string>
     <string name="list_hint">确认 开唱　·　▶ 到已点歌曲　·　菜单键 刷新 / 换地址 / 换样式</string>
     <string name="not_found_title">没找到 Mac 上的 VocalFlow</string>
-    <string name="not_found_detail">确认 Mac 没有睡眠、歌曲服务开着，并且和电视在同一个 Wi-Fi 下。</string>
+    <string name="not_found_detail">确认 Mac 没有睡眠、歌曲服务开着，并且和电视在同一个 Wi-Fi 下。电视会一直自己再找，找到就进曲库。</string>
     <string name="load_failed_title">连上了，但歌单没读出来</string>
     <string name="empty_title">歌库里还没有歌</string>
     <string name="empty_detail">用手机扫码点一首新歌，或在电脑的 VocalFlow Studio 里处理一首，再回来刷新。</string>
@@ -35,10 +35,11 @@
     <string name="preparing_video">正在为这台电视转换 MV，第一次要等十几秒</string>
     <string name="mv_loading">MV 载入中</string>
     <string name="player_hint">确认 暂停　·　◀ ▶ 快退 / 快进　·　▲ 原唱 / 伴奏　·　▼ 歌词偏移　·　菜单键 菜单</string>
-    <string name="mic_title">话筒</string>
+    <string name="mic_title">话筒和音量</string>
     <string name="menu_title">菜单</string>
     <string name="lyrics_on">歌词：显示</string>
     <string name="lyrics_off">歌词：隐藏</string>
+    <string name="lyrics_mv_own">MV 里有歌词，这边的先藏起来（菜单里可以打开）</string>
     <string name="offset_hint">◀ ▶ 调整　·　▼ 完成</string>
     <string name="paused">已暂停</string>
     <string name="room_title">手机点歌</string>
@@ -55,4 +56,22 @@
     <string name="queue_canceled">已取消</string>
     <string name="queue_not_ready">这首还没准备好</string>
     <string name="queue_ready_hud">「%1$s」好了，这首唱完接着放</string>
+    <string name="queue_asked_hud">%1$s 点了「%2$s」，Mac 正在准备</string>
+    <string name="queue_asked_eta_hud">%1$s 点了「%2$s」，Mac 正在准备，大约 %3$d 分钟</string>
+    <string name="queue_asked_behind_hud">%1$s 点了「%2$s」，前面还有 %3$d 首在准备</string>
+    <string name="queue_asked_studio_hud">%1$s 点了「%2$s」，要等 Mac 上的 VocalFlow Studio 打开</string>
+    <string name="next_making_studio">已点 %1$d 首，在等 Mac 上的 VocalFlow Studio 打开</string>
+    <string name="queue_started_hud">Mac 开始准备「%1$s」</string>
+    <string name="queue_started_eta_hud">Mac 开始准备「%1$s」，大约 %2$d 分钟</string>
+    <string name="next_making_left">Mac 正在准备「%1$s」，大约还要 %2$d 分钟</string>
+    <string name="next_making_soon">Mac 正在准备「%1$s」，快好了</string>
+    <string name="next_making_still">Mac 还在准备「%1$s」</string>
+    <string name="next_making_more">　·　后面还有 %1$d 首</string>
+    <string name="queue_asked_ready_hud">%1$s 点了「%2$s」</string>
+    <string name="queue_failed_hud">「%1$s」没处理成功，在手机上可以重试</string>
+    <string name="someone">有人</string>
+    <string name="next_up">下一首　%1$s</string>
+    <string name="next_up_by">下一首　%1$s　·　%2$s 点的</string>
+    <string name="next_making">已点 %1$d 首，Mac 正在准备</string>
+    <string name="next_now">接着唱　%1$s</string>
 </resources>
