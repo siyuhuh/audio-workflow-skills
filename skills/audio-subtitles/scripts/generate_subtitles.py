@@ -270,6 +270,9 @@ def main() -> int:
             emit_progress("transcribe", progress=0.0, message="Running speech-to-text")
             cues, metadata = transcribe(audio_path, args, preload_thread=preload_thread, title=title_hint)
             metadata.update(lyrics_source="local_asr", lyrics_needs_review=True)
+            if args.lyrics_catalogue != "off":
+                emit_progress("transcribe", progress=0.95, message="Looking for the song's lyrics")
+                cues, metadata = with_catalogue_lyrics(cues, metadata, title_hint, probe_duration_seconds(audio_path))
         emit_progress("transcribe", progress=1.0, done=True)
     except SystemExit:
         emit_progress("transcribe", progress=1.0, failed=True, done=True)
@@ -350,6 +353,14 @@ def parse_args() -> argparse.Namespace:
         help="In auto mode, also run local recognition and compare it with the platform captions; "
         "captions that do not match the audio are replaced by the recognition draft. Off by default: "
         "captions written by the uploader in the sung language are used as they are.",
+    )
+    parser.add_argument(
+        "--lyrics-catalogue",
+        choices=["off", "lrclib"],
+        default="off",
+        help="After local recognition, ask a public catalogue of synced lyrics for the song (by the name and "
+        "artist in its title) and use its lyrics when the recognised words and their timing support them. "
+        "The catalogue learns the song's name. Off by default.",
     )
     parser.add_argument("--keep-platform-subs", action="store_true", help="Keep raw subtitle files downloaded by yt-dlp.")
     parser.add_argument("--max-line-chars", type=int, default=42)
@@ -1742,6 +1753,35 @@ AUDIO_OVER_TITLE_PROBABILITY = 0.8
 # Languages a title's script does not contradict: a Han-only title may also
 # be Japanese (kanji) or Cantonese.
 TITLE_COMPATIBLE_LANGUAGES = {"zh": {"zh", "yue", "ja"}, "ja": {"ja"}, "ko": {"ko"}}
+
+
+def with_catalogue_lyrics(cues: list[Cue], metadata: dict, title: str, duration: float | None) -> tuple[list[Cue], dict]:
+    """
+    The song's lyrics from the public catalogue in place of the recognised ones, when the catalogue
+    has an entry that this recording supports (see lyrics_catalogue.py). Recognition hears when a
+    line is sung far better than what is sung, so its words are only the evidence here. Whatever
+    goes wrong, the recognised lyrics are kept.
+    """
+    try:
+        import lyrics_catalogue
+
+        # A recognised word with its own time is a better clock than a line spread evenly.
+        observed = [
+            (word.start, word.end, word.text) for cue in cues for word in (cue.words or [])
+        ] if all(cue.words for cue in cues) and cues else [(cue.start, cue.end, cue.text) for cue in cues]
+        found = lyrics_catalogue.find(title, observed, duration)
+    except Exception as exc:  # never worth losing the song for
+        print(f"Lyrics catalogue unavailable; keeping recognised lyrics: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return cues, metadata
+    if found is None:
+        return cues, metadata
+    lines, info = found
+    # Line timing only: the catalogue says when a line begins, not when each word is sung.
+    catalogue_cues = [Cue(start, end, text) for start, end, text in lines]
+    return catalogue_cues, dict(
+        metadata, lyrics_source="catalogue", lyrics_needs_review=True, timing_precision="line",
+        lyrics_catalogue=info, recognised_lines=len(cues),
+    )
 
 
 def title_language_hint(title: str | None) -> str | None:
