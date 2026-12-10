@@ -79,6 +79,12 @@ const api: AudioWorkflowApi = {
   mediaSearch: (query, opts) =>
     ipcRenderer.invoke("media:search", query, opts?.appendKaraoke ?? false, opts?.page ?? 1) as Promise<YoutubeSearchResult[]>,
   artistSongs: (query) => ipcRenderer.invoke("artist:songs", query) as Promise<ArtistSongs | null>,
+  tvLinkStatus: () => ipcRenderer.invoke("tv:link"),
+  mvLyrics: (mediaId: string) => ipcRenderer.invoke("tv:mv-lyrics", mediaId),
+  storageStatus: () => ipcRenderer.invoke("storage:status"),
+  setMvCacheLimit: (megabytes) => ipcRenderer.invoke("storage:mv-limit", megabytes),
+  clearTvCache: () => ipcRenderer.invoke("storage:clear-tv-cache"),
+  setOpenAtLogin: (on) => ipcRenderer.invoke("app:open-at-login", on) as Promise<boolean | null>,
   getRoomStatus: () => ipcRenderer.invoke("room:status"),
   enqueueRoomSong: (input, title, requestedBy) => ipcRenderer.invoke("room:enqueue", input, title, requestedBy),
   startRoomQueueItem: (itemId) => ipcRenderer.invoke("room:start-item", itemId),

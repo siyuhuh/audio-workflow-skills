@@ -17,6 +17,15 @@
       "slate": "Slate",
       "ink": "Ink",
       "clay": "Clay"
+    },
+    "homeLabel": "Library on Home",
+    "homeLooks": {
+      "pile": "Pile",
+      "discs": "Row of discs"
+    },
+    "homeHints": {
+      "pile": "Every song in one pile, titles on the edges; scroll up and down",
+      "discs": "Round discs in a row, the middle one facing you; scroll sideways"
     }
   },
   "language": {
@@ -66,5 +75,50 @@
     "title": "Search sources",
     "description": "The video sites a song search asks. YouTube is usually unreachable in mainland China, so Bilibili alone is the default there.",
     "keepOne": "Keep at least one source"
+  },
+  "lyricsCatalogue": {
+    "title": "Lyrics catalogue",
+    "description": "Lyrics are recognised from the audio and often have wrong words. When this is on, the song is looked up by name and artist in a public catalogue of synced lyrics (LRCLIB); its lyrics are used only when they fit this recording, otherwise the recognised ones stay. The catalogue learns which song you made.",
+    "on": "Look up",
+    "off": "Don't"
+  },
+  "tv": {
+    "title": "TV",
+    "loginTitle": "Background",
+    "description": "VocalFlow on the TV finds and requests songs through the song server on this Mac.",
+    "server": "Song server",
+    "serverOn": "Running",
+    "serverOnAuto": "Running, starts by itself at login",
+    "serverOff": "Not running",
+    "tv": "TV",
+    "tvOn": "Connected",
+    "tvOff": "Not connected, last heard {{ago}}",
+    "tvNever": "Not heard yet",
+    "unknown": "Unknown",
+    "phone": "Phone requests",
+    "serverOffHint": "The song server is off, so the TV will say it cannot find the Mac.",
+    "tvOffHint": "Open VocalFlow on the TV and check that the TV and this Mac are on the same Wi-Fi.",
+    "login": "Open Studio when I log in to this Mac",
+    "loginDescription": "New songs requested on the TV are made by Studio. After the Mac restarts they fail until Studio is open.",
+    "ago": {
+      "seconds": "{{count}} s ago",
+      "minutes": "{{count}} min ago",
+      "hours": "{{count}} h ago"
+    }
+  },
+  "storage": {
+    "title": "Space",
+    "description": "What the library and the TV's caches take on this Mac.",
+    "library": "Library",
+    "mvCache": "Saved MVs",
+    "copies": "Video copies for the TV",
+    "free": "Free on disk",
+    "ofLimit": "{{used}} of {{limit}}",
+    "songs_one": "{{count}} song",
+    "songs_other": "{{count}} songs",
+    "mvLimit": "How much room online MVs played on the TV may keep. One is about 60 MB; the least recently played go first.",
+    "mvOff": "None",
+    "clear": "Empty the TV cache ({{size}})",
+    "clearNote": "The library stays. These songs are prepared again when next played."
   }
 }

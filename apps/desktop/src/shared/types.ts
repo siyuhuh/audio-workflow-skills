@@ -208,6 +208,8 @@ export interface JobResult {
   primaryMedia: string | null;
   playbackBundle: PlaybackBundle;
   historyEntry: SavedJobHistory | null;
+  /** Why the job failed, as `errorReason.ts` reads its log; null for a job that succeeded. */
+  errorReason?: import("./job-events.js").JobErrorReason | null;
 }
 
 /** A video site the search asks. */
@@ -215,12 +217,52 @@ export type MediaSearchSource = "youtube" | "bilibili";
 export const MEDIA_SEARCH_SOURCES: readonly MediaSearchSource[] = ["youtube", "bilibili"];
 
 /** An artist's songs from the song catalogue, shown above the video results when the search text is an artist's name. */
+/** What Settings shows about VocalFlow TV and about Studio staying available for it. */
+export interface TvLinkStatus {
+  /** The TV's song server is set up on this computer (it answers, or its LaunchAgent exists). */
+  installed: boolean;
+  /** A LaunchAgent starts the song server at login and keeps it running. */
+  startsByItself: boolean;
+  /** The song server answers right now. */
+  server: boolean;
+  /** The TV asked the song server for something within the last 45 s. */
+  tv: boolean;
+  /** Seconds since the TV was last heard; `null` when not since the song server started. */
+  tvSeenSecondsAgo: number | null;
+  /** The address phones open to request songs. */
+  remoteUrl: string | null;
+  /** Studio opens at login. `null` where that cannot be set (a development run, a browser). */
+  openAtLogin: boolean | null;
+}
+
+/** A number of files and what they weigh; `limitMb` is the most they may weigh together, where there is a limit. */
+export interface StorageUse {
+  bytes: number;
+  files: number;
+  limitMb: number | null;
+}
+
+/** What Settings shows about space on this computer. */
+export interface StorageStatus {
+  /** The default output folder, everything below it included. */
+  library: StorageUse;
+  /** MVs the TV song server saved to play again; `null` where that server does not answer. */
+  mvCache: StorageUse | null;
+  /** H.264 copies the TV song server made of videos the TV cannot decode; `null` as above. */
+  copies: StorageUse | null;
+  /** What is left on the disk the library is on. */
+  freeBytes: number | null;
+}
+
 export interface ArtistSongs {
   artist: string;
   songs: string[];
 }
 
 /** One row from `yt-dlp` YouTube search (`ytsearchN:`), aligned with PiKaraoke-style discovery. */
+/** A version of a song other than the recording people know, read from a video's title. */
+export type SongVersion = "live" | "cover" | "remix" | "instrumental";
+
 export interface YoutubeSearchResult {
   videoId: string;
   title: string;
@@ -231,6 +273,8 @@ export interface YoutubeSearchResult {
   durationSec?: number | null;
   platform?: "youtube" | "bilibili";
   thumbnailUrl?: string;
+  /** Set by the ranking when the title names a live, cover, remix or backing-only version. */
+  version?: SongVersion;
 }
 
 /**
@@ -280,6 +324,15 @@ export type ThemeMode = "system" | "light" | "dark";
 /** Four full studio palettes (settings “color theme”). Legacy green/lime/mint/teal map to these. */
 export type AccentColor = "sage" | "slate" | "ink" | "clay";
 
+/** How Home shows the library: a pile of flat records, or a row of picture discs. */
+export type HomeLook = "pile" | "discs";
+
+export const HOME_LOOKS: readonly HomeLook[] = ["pile", "discs"];
+
+export function normalizeHomeLook(value: unknown): HomeLook {
+  return value === "discs" ? "discs" : "pile";
+}
+
 export interface UserSettings {
   locale: AppLocale | null;
   themeMode: ThemeMode;
@@ -317,6 +370,13 @@ export interface UserSettings {
    * elsewhere.
    */
   searchSources: MediaSearchSource[];
+  homeLook: HomeLook;
+  /**
+   * After the words of a song were recognised from its audio, ask a public catalogue of synced
+   * lyrics (LRCLIB) for the song by name and artist and use its lyrics when they fit the recording.
+   * The catalogue learns the song's name; nothing else leaves the computer for this.
+   */
+  lyricsCatalogue: boolean;
 }
 
 export interface JobProgressStage {
@@ -406,6 +466,21 @@ export interface AudioWorkflowApi {
   mediaSearch: (query: string, opts?: { appendKaraoke?: boolean; page?: number }) => Promise<YoutubeSearchResult[]>;
   /** The songs of the artist the text names, or `null` when it is not an artist's name. */
   artistSongs: (query: string) => Promise<ArtistSongs | null>;
+  /** The TV song server and the TV, as seen from this computer. */
+  tvLinkStatus: () => Promise<TvLinkStatus>;
+  /**
+   * Whether a song's MV shows its own lyrics, as the TV song server judged it from some of its
+   * pictures; `null` when it cannot tell (no song server on this computer, no MV, not checked yet).
+   */
+  mvLyrics?: (mediaId: string) => Promise<boolean | null>;
+  /** What the library and the TV song server's caches weigh, and what is left on the disk. */
+  storageStatus: () => Promise<StorageStatus>;
+  /** How much room saved MVs may take, in megabytes; 0 keeps none. Only in the app itself. */
+  setMvCacheLimit?: (megabytes: number) => Promise<StorageStatus>;
+  /** Deletes the saved MVs and the H.264 copies. Only in the app itself. */
+  clearTvCache?: () => Promise<StorageStatus>;
+  /** Open Studio at login or stop doing so; answers the state afterwards. Only in the installed app. */
+  setOpenAtLogin?: (on: boolean) => Promise<boolean | null>;
   getRoomStatus: () => Promise<RoomStatus>;
   enqueueRoomSong: (input: string, title: string, requestedBy: string) => Promise<RoomStatus>;
   startRoomQueueItem: (itemId: string) => Promise<RoomStatus>;

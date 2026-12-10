@@ -31,8 +31,10 @@
     "label": "Lyrics",
     "show": "Show",
     "hide": "Hide",
-    "hint": "Applies to this song only. Hide them when the MV has its own subtitles, so the two don't overlap.",
-    "hiddenStatus": "Lyrics hidden"
+    "hint": "For this song only. Hidden by itself while an MV that shows its own lyrics is on screen; once you switch it here, this song keeps your choice.",
+    "hiddenStatus": "Lyrics hidden",
+    "mvOwnLabel": "Lyrics (in the MV)",
+    "mvOwn": "This song's MV shows its own lyrics, so these are hidden. Switch them on and this song keeps them on."
   },
   "tracks": {
     "original": "Original",

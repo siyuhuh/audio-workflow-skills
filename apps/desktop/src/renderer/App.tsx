@@ -27,8 +27,16 @@ import type {
   WorkflowMode,
   YoutubeSearchResult
 } from "../shared/types";
-import type { ArtistSongs, JobFailedEvent, JobProgressStage, MediaSearchSource } from "../shared/types";
-import { MEDIA_SEARCH_SOURCES } from "../shared/types";
+import type {
+  ArtistSongs,
+  HomeLook,
+  JobFailedEvent,
+  JobProgressStage,
+  MediaSearchSource,
+  StorageStatus,
+  TvLinkStatus
+} from "../shared/types";
+import { MEDIA_SEARCH_SOURCES, normalizeHomeLook } from "../shared/types";
 import { normalizeSearchSources } from "../shared/mediaSearch";
 import type { JobErrorReason } from "../shared/job-events";
 import { hydrateLocaleFromHost, setAppLocale } from "./i18n";
@@ -77,7 +85,8 @@ import {
 } from "./lib/captureInput";
 import { SettingsPanel, HF_TOKEN_FIELD_ID, SEPARATOR_MODEL_DIR_FIELD_ID } from "./components/SettingsPanel";
 import { PackageBadges } from "./components/PackageBadges";
-import { RecordStack } from "./components/visual/RecordStack";
+import { RecordStack, type RecordStackItem } from "./components/visual/RecordStack";
+import { RecordRow } from "./components/visual/RecordRow";
 import { ScriptReview } from "./components/ScriptReview";
 import { FilesReview } from "./components/FilesReview";
 import { KaraokeReview } from "./components/KaraokeReview";
@@ -178,6 +187,8 @@ const audioWorkflow: AudioWorkflowApi = {
   bilibiliSearch: window.audioWorkflow?.bilibiliSearch ?? httpAudioWorkflow.bilibiliSearch,
   mediaSearch: window.audioWorkflow?.mediaSearch ?? httpAudioWorkflow.mediaSearch,
   artistSongs: window.audioWorkflow?.artistSongs ?? httpAudioWorkflow.artistSongs,
+  tvLinkStatus: window.audioWorkflow?.tvLinkStatus ?? httpAudioWorkflow.tvLinkStatus,
+  storageStatus: window.audioWorkflow?.storageStatus ?? httpAudioWorkflow.storageStatus,
   getRoomStatus: window.audioWorkflow?.getRoomStatus ?? httpAudioWorkflow.getRoomStatus,
   enqueueRoomSong: window.audioWorkflow?.enqueueRoomSong ?? httpAudioWorkflow.enqueueRoomSong,
   startRoomQueueItem: window.audioWorkflow?.startRoomQueueItem ?? httpAudioWorkflow.startRoomQueueItem,
@@ -299,7 +310,9 @@ function createHttpAudioWorkflowApi(): AudioWorkflowApi {
           typeof parsed.separatorModelDir === "string" && parsed.separatorModelDir.trim()
             ? parsed.separatorModelDir.trim()
             : null,
-        searchSources: normalizeSearchSources(parsed.searchSources, MEDIA_SEARCH_SOURCES)
+        searchSources: normalizeSearchSources(parsed.searchSources, MEDIA_SEARCH_SOURCES),
+        homeLook: normalizeHomeLook(parsed.homeLook),
+        lyricsCatalogue: parsed.lyricsCatalogue !== false
       };
     } catch {
       return {
@@ -309,7 +322,9 @@ function createHttpAudioWorkflowApi(): AudioWorkflowApi {
         hfToken: null,
         hfEndpoint: null,
         separatorModelDir: null,
-        searchSources: [...MEDIA_SEARCH_SOURCES]
+        searchSources: [...MEDIA_SEARCH_SOURCES],
+        homeLook: "pile",
+        lyricsCatalogue: true
       };
     }
   };
@@ -363,6 +378,8 @@ function createHttpAudioWorkflowApi(): AudioWorkflowApi {
         page: opts?.page ?? 1
       }),
     artistSongs: (query) => postJson<ArtistSongs | null>(baseUrl, "/api/artist-songs", { query }),
+    tvLinkStatus: () => getJson<TvLinkStatus>(baseUrl, "/api/tv-link"),
+    storageStatus: () => getJson<StorageStatus>(baseUrl, "/api/storage"),
     getRoomStatus: () => getJson<RoomStatus>(baseUrl, "/api/room/status"),
     enqueueRoomSong: (input, title, requestedBy) => postJson<RoomStatus>(baseUrl, "/api/room/enqueue", { input, title, requestedBy }),
     startRoomQueueItem: (itemId) => postJson<RoomStatus>(baseUrl, "/api/room/start-item", { itemId }),
@@ -442,7 +459,7 @@ export default function App() {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [captureOptionsOpen, setCaptureOptionsOpen] = useState(false);
   const [showIntroSplash, setShowIntroSplash] = useState(() => shouldShowIntroSplash());
-  const [workspaceMode, setWorkspaceMode] = useState<"home" | "add" | "karaoke">("home");
+  const [workspaceMode, setWorkspaceMode] = useState<"home" | "karaoke">("home");
   const [setlistOrder, setSetlistOrder] = useState<string[]>(() => {
     try {
       const raw = window.localStorage.getItem(SETLIST_ORDER_STORAGE_KEY);
@@ -464,6 +481,8 @@ export default function App() {
   const [artistSongsOpen, setArtistSongsOpen] = useState(false);
   const searchSeqRef = useRef(0);
   const [searchSources, setSearchSources] = useState<MediaSearchSource[]>([...MEDIA_SEARCH_SOURCES]);
+  const [lyricsCatalogue, setLyricsCatalogue] = useState(true);
+  const [homeLook, setHomeLook] = useState<HomeLook>("pile");
   const [roomStatus, setRoomStatus] = useState<RoomStatus | null>(null);
   const [roomMessage, setRoomMessage] = useState("");
   const [roomQrDataUrl, setRoomQrDataUrl] = useState("");
@@ -578,6 +597,9 @@ export default function App() {
   );
   // Home shows the whole library as one pile of records, newest on top.
   const karaokeGroups = useMemo(() => Array.from(stats.byKey.values()), [stats]);
+  const hasLibrary = karaokeGroups.length > 0;
+  /** A search has the page: its results (or its error, or the wait for them) stand in for the library. */
+  const searchOnScreen = Boolean(youtubeError || youtubeSearching || youtubeResults.length > 0 || artistBlock);
   const cachedPackageForInput = useMemo(() => {
     const sourceUrl = sourceUrlForKey(options.input);
     if (!sourceUrl) {
@@ -600,7 +622,7 @@ export default function App() {
   // button, in the review scene. Only a transcript, which has no such scene, is reviewed in place.
   const packageDetail = Boolean(activeReview && activeReview.workflowMode !== "karaoke");
   const showWorkspace = Boolean(
-    workspaceMode !== "karaoke" && (activeReview || jobs.length > 0 || advancedOpen || workspaceMode === "add")
+    workspaceMode !== "karaoke" && (activeReview || jobs.length > 0 || advancedOpen)
   );
   const effectiveTheme = themeMode === "system" ? (systemPrefersDark ? "dark" : "light") : themeMode;
   const currentNavTarget: AppNavTarget =
@@ -646,6 +668,8 @@ export default function App() {
         setHfEndpoint(settings?.hfEndpoint ?? null);
         setSeparatorModelDir(settings?.separatorModelDir ?? null);
         setSearchSources(normalizeSearchSources(settings?.searchSources, MEDIA_SEARCH_SOURCES));
+        setHomeLook(normalizeHomeLook(settings?.homeLook));
+        setLyricsCatalogue(settings?.lyricsCatalogue !== false);
       })
       .catch(() => undefined);
     // Run UVR detection on first render so we can show the auto-link
@@ -739,11 +763,29 @@ export default function App() {
     }
   }, []);
 
+  const handleLyricsCatalogueChange = useCallback(async (on: boolean) => {
+    setLyricsCatalogue(on);
+    try {
+      await audioWorkflow.setSettings?.({ lyricsCatalogue: on });
+    } catch {
+      // The choice still holds for this session.
+    }
+  }, []);
+
   const handleSearchSourcesChange = useCallback(async (next: MediaSearchSource[]) => {
     const sources = normalizeSearchSources(next, MEDIA_SEARCH_SOURCES);
     setSearchSources(sources);
     try {
       await audioWorkflow.setSettings?.({ searchSources: sources });
+    } catch {
+      // The choice still holds for this session.
+    }
+  }, []);
+
+  const handleHomeLookChange = useCallback(async (look: HomeLook) => {
+    setHomeLook(look);
+    try {
+      await audioWorkflow.setSettings?.({ homeLook: look });
     } catch {
       // The choice still holds for this session.
     }
@@ -1309,7 +1351,8 @@ export default function App() {
       setYoutubeResults(rows);
       if (!rows.length) {
         setYoutubeError(t("capture:search.noResults"));
-      } else {
+      } else if (!hasLibrary) {
+        // With songs the results open right under the box; only the introduction pushes them off the screen.
         window.setTimeout(() => {
           document.getElementById("mediaSearchResults")?.scrollIntoView({ behavior: "smooth", block: "start" });
         }, 80);
@@ -1383,7 +1426,7 @@ export default function App() {
   function applyYoutubeResult(row: YoutubeSearchResult, andProcess = false) {
     updateOptions({ input: row.url });
     setYoutubeError("");
-    setWorkspaceMode("add");
+    setWorkspaceMode("home");
     if (andProcess && !isRunning) {
       window.setTimeout(() => {
         void runJobRef.current?.({ input: row.url });
@@ -1413,10 +1456,25 @@ export default function App() {
     setAppScene("workspace");
   }
 
+  /** Adding a song is the box at the top of Home: go there and put the cursor in it. */
   function navigateAdd() {
-    setWorkspaceMode("add");
+    setWorkspaceMode("home");
     setAppScene("workspace");
-    window.setTimeout(() => captureInputRef.current?.focus(), 0);
+    window.setTimeout(() => {
+      captureInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      captureInputRef.current?.focus({ preventScroll: true });
+    }, 0);
+  }
+
+  /** Leave a search: the results go and the library is back. */
+  function clearSearch() {
+    searchSeqRef.current += 1;
+    setYoutubeResults([]);
+    setYoutubeError("");
+    setYoutubeSearching(false);
+    setArtistBlock(null);
+    setArtistSongsOpen(false);
+    updateOptions({ input: "" });
   }
 
   function navigateKaraokeLobby() {
@@ -1472,24 +1530,17 @@ export default function App() {
     navigateKaraokeLobby();
   }
 
-  const dockTitle =
-    currentNavTarget === "add"
-      ? t("common:dock.addTitle")
-      : currentNavTarget === "karaoke"
-        ? t("common:dock.karaokeTitle")
-        : t("common:dock.homeTitle");
+  const dockTitle = currentNavTarget === "karaoke" ? t("common:dock.karaokeTitle") : t("common:dock.homeTitle");
   const dockSubtitle =
-    currentNavTarget === "add"
-      ? options.input.trim() || t("common:dock.addEmpty")
-      : currentNavTarget === "karaoke"
-        ? activeReviewTitle || t("common:dock.karaokeEmpty")
-        : activeReviewTitle || t("common:dock.homeEmpty");
+    currentNavTarget === "karaoke"
+      ? activeReviewTitle || t("common:dock.karaokeEmpty")
+      : activeReviewTitle || t("common:dock.homeEmpty");
   const dockAction =
     currentNavTarget === "karaoke"
       ? roomSetlistItems.some((item) => item.ready)
         ? t("common:dock.ready")
         : t("common:dock.needsPackage")
-      : currentNavTarget === "add" && cachedPackageForInput
+      : currentNavTarget === "home" && cachedPackageForInput
         ? t("common:dock.cached")
         : undefined;
 
@@ -1542,7 +1593,6 @@ export default function App() {
           value={currentNavTarget}
           options={[
             ["home", t("common:nav.home")],
-            ["add", t("common:nav.add")],
             ["karaoke", t("common:nav.karaoke")]
           ]}
           onChange={handleHeaderNav}
@@ -1619,7 +1669,16 @@ export default function App() {
         hfEndpoint={hfEndpoint}
         separatorModelDir={separatorModelDir}
         searchSources={searchSources}
+        loadTvLink={audioWorkflow.tvLinkStatus}
+        setOpenAtLogin={audioWorkflow.setOpenAtLogin}
+        loadStorage={audioWorkflow.storageStatus}
+        setMvCacheLimit={audioWorkflow.setMvCacheLimit}
+        clearTvCache={audioWorkflow.clearTvCache}
         onSearchSourcesChange={handleSearchSourcesChange}
+        lyricsCatalogue={lyricsCatalogue}
+        onLyricsCatalogueChange={handleLyricsCatalogueChange}
+        homeLook={homeLook}
+        onHomeLookChange={handleHomeLookChange}
         uvrDetection={uvrDetection}
         onThemeModeChange={handleThemeModeChange}
         onAccentColorChange={handleAccentColorChange}
@@ -1639,7 +1698,7 @@ export default function App() {
     const firstFile = event.dataTransfer.files.item(0) as (File & { path?: string }) | null;
     if (firstFile?.path) {
       updateOptions({ input: firstFile.path });
-      setWorkspaceMode("add");
+      setWorkspaceMode("home");
     }
   }
 
@@ -1675,7 +1734,7 @@ export default function App() {
     ]);
     setActiveJobId(jobId);
     setSelectedHistoryId(null);
-    setWorkspaceMode("add");
+    setWorkspaceMode("home");
     logsRef.current = "";
     setLogs("");
     setProgressStages(new Map());
@@ -2184,13 +2243,26 @@ export default function App() {
     );
   }
 
+  /** The library as Home draws it, whichever look is chosen. */
+  const libraryRecords: RecordStackItem[] = karaokeGroups.map(({ entry, duplicateIds }) => ({
+    id: entry.id,
+    title: reviewDisplayTitle(entry),
+    coverUrl: coverImageUrl(entry),
+    canEnter: Boolean(entry.playbackBundle.controllable),
+    note: recordNote(entry, t),
+    onEnter: () => enterKaraokeFromHistory(entry.id),
+    onReview: () => selectHistoryEntry(entry.id),
+    onDelete: () => removeHistoryEntries(duplicateIds)
+  }));
+
   return (
     <>
       <IntroSplash open={showIntroSplash} onDone={() => setShowIntroSplash(false)} />
     <motion.main
       className="appShell w-full"
       data-has-workspace={showWorkspace}
-      data-has-library={karaokeGroups.length > 0}
+      data-has-library={hasLibrary}
+      data-home-look={homeLook}
       data-workspace-mode={workspaceMode}
       data-theme={effectiveTheme}
       data-accent={accentColor}
@@ -2200,7 +2272,7 @@ export default function App() {
     >
       {studioChromeHeader}
 
-      {/* A file dropped anywhere on the page goes to Add. */}
+      {/* A file dropped anywhere on the page goes into the box at the top of Home. */}
       <div
         className="studioScrollRegion"
         onDrop={handleDrop}
@@ -2210,16 +2282,19 @@ export default function App() {
         <div className="studioHeroInner">
 
         {/* Primary import flow: one decision now, expert controls on demand. */}
-        {workspaceMode === "add" ? (
+        {workspaceMode === "home" ? (
         <section className="importFlow" aria-label={t("capture:inputLabel")}>
-          <header className="importFlowHeader">
-            <Eyebrow>{t("capture:flow.kicker")}</Eyebrow>
-            <h1>{t("capture:flow.title")}</h1>
-            <p>{t("capture:flow.subtitle")}</p>
-          </header>
+          {/* The introduction is for an empty library; with songs, Home opens on the box and the songs. */}
+          {hasLibrary ? null : (
+            <header className="importFlowHeader">
+              <Eyebrow>{t("capture:flow.kicker")}</Eyebrow>
+              <h1>{t("capture:flow.title")}</h1>
+              <p>{t("capture:flow.subtitle")}</p>
+            </header>
+          )}
 
           <div className="importComposer" data-busy={captureBusy ? "true" : "false"}>
-            <div className="importComposerField">
+            <div className="importComposerField" data-adjust={hasLibrary}>
               <span className="importComposerIcon" aria-hidden="true">
                 <Icon name={captureInputKind === "search" ? "search" : "spark"} />
               </span>
@@ -2227,8 +2302,20 @@ export default function App() {
                 id="input"
                 ref={captureInputRef}
                 value={options.input}
-                onChange={(event) => updateOptions({ input: event.target.value })}
+                onChange={(event) => {
+                  // An emptied box leaves the search, like the key in the results' head.
+                  if (!event.target.value.trim() && searchOnScreen) {
+                    clearSearch();
+                    return;
+                  }
+                  updateOptions({ input: event.target.value });
+                }}
                 onKeyDown={(event) => {
+                  if (event.key === "Escape" && searchOnScreen) {
+                    event.preventDefault();
+                    clearSearch();
+                    return;
+                  }
                   if (event.key !== "Enter" || !options.input.trim() || isRunning) {
                     return;
                   }
@@ -2248,6 +2335,18 @@ export default function App() {
               >
                 <Icon name="folder" />
               </button>
+              {hasLibrary ? (
+                <button
+                  type="button"
+                  className="importComposerFile"
+                  onClick={() => setCaptureOptionsOpen((open) => !open)}
+                  aria-expanded={captureOptionsOpen}
+                  aria-label={t("capture:flow.adjust")}
+                  title={`${t("capture:flow.adjust")}: ${capturePlanSummary}`}
+                >
+                  <Icon name="sliders" />
+                </button>
+              ) : null}
               {isRunning ? (
                 <button type="button" className="importComposerStop" onClick={cancelJob}>
                   <Icon name="stop" />
@@ -2266,6 +2365,7 @@ export default function App() {
               )}
             </div>
 
+            {hasLibrary ? null : (
             <div className="importPlan">
               <div className="importPlanSummary">
                 <span className="importPlanStatus" aria-hidden="true" />
@@ -2284,6 +2384,7 @@ export default function App() {
                 {t("capture:flow.adjust")}
               </button>
             </div>
+            )}
 
             <AnimatePresence initial={false}>
               {captureOptionsOpen ? (
@@ -2368,7 +2469,7 @@ export default function App() {
             ) : null}
           </div>
         </section>
-        ) : workspaceMode === "karaoke" ? (
+        ) : (
         <section className="roomLobbyHero" data-workspace-mode="karaoke">
           <p className="roomInstrumentNext">{t("common:room.kicker")}</p>
           <h1 className="m-0 max-w-[720px] text-[clamp(1.4rem,3vw,2.1rem)] font-semibold leading-[1.1] tracking-[-0.025em] text-foreground">
@@ -2391,51 +2492,20 @@ export default function App() {
             </div>
           ) : null}
         </section>
-        ) : (
-        <section className="brandHero grid items-center gap-8" data-workspace-mode={workspaceMode}>
-          <div className="grid max-w-[760px] content-start gap-5">
-            <div className="grid gap-4">
-              <Eyebrow>
-                {t("common:home.kicker")}
-              </Eyebrow>
-              <h1 className="brandHeroTitle m-0 max-w-[720px] text-[clamp(36px,5.5vw,56px)] font-semibold leading-[1.02] tracking-[-0.05em] text-foreground">
-                {t("common:home.title")}
-              </h1>
-              <p className="brandHeroLead m-0 max-w-[560px] text-base font-normal leading-relaxed text-muted-foreground">
-                {t("common:home.subtitle")}
-              </p>
-              <div className="flex flex-wrap gap-2 pt-2">
-                  <Button
-                    variant="primary"
-                    size="lg"
-                    onClick={navigateKaraokeLobby}
-                    className="gap-2"
-                  >
-                    <Icon name="music" />
-                    {t("common:nav.karaoke")}
-                  </Button>
-                  <Button size="lg" onClick={navigateAdd} className="gap-2">
-                    <Icon name="plus" />
-                    {t("common:nav.add")}
-                  </Button>
-                </div>
-            </div>
-          </div>
-        </section>
         )}
           </div>
         </div>
 
       <div className="studioDeck">
         <div className="studioDeckInner grid gap-5">
-        {workspaceMode === "add" ? (
+        {workspaceMode === "home" ? (
           <>
           <section id="captureStatus" aria-label={t("capture:jobStream.headerLabel")} className="grid gap-3 scroll-mt-32">
             <LiveJobStatus job={liveJob} t={t} />
             <StageChain stages={progressStages} isRunning={isRunning} t={t} />
           </section>
 
-          {youtubeError || youtubeSearching || youtubeResults.length > 0 || artistBlock ? (
+          {searchOnScreen ? (
           <div id="mediaSearchResults" className="captureResultsChassis scroll-mt-32">
             <div className="captureResultsHead">
               <div>
@@ -2449,6 +2519,11 @@ export default function App() {
                   })}
                 </p>
               </div>
+              {hasLibrary ? (
+                <button type="button" className="captureKey" onClick={clearSearch}>
+                  {t("capture:search.backToLibrary")}
+                </button>
+              ) : null}
             </div>
             {artistBlock ? (
               <div className="captureArtist">
@@ -2573,39 +2648,14 @@ export default function App() {
           </section>
         )}
 
-        {workspaceMode === "home" ? (
+        {/* While a search is on screen it has the page; the library comes back when it is left. */}
+        {workspaceMode === "home" && hasLibrary && !searchOnScreen ? (
           <section className="selectionGallery" aria-label={t("library:shelfHeader")}>
-            {karaokeGroups.length > 0 ? (
-              <>
-                <div className="recordStackHead">
-                  <Eyebrow className="m-0">{t("library:shelfHeader")}</Eyebrow>
-                  <span className="tabular-nums">{karaokeGroups.length}</span>
-                </div>
-                <RecordStack
-                  items={karaokeGroups.map(({ entry, duplicateIds }) => ({
-                    id: entry.id,
-                    title: reviewDisplayTitle(entry),
-                    coverUrl: coverImageUrl(entry),
-                    canEnter: Boolean(entry.playbackBundle.controllable),
-                    note: recordNote(entry, t),
-                    onEnter: () => enterKaraokeFromHistory(entry.id),
-                    onReview: () => selectHistoryEntry(entry.id),
-                    onDelete: () => removeHistoryEntries(duplicateIds)
-                  }))}
-                />
-              </>
-            ) : null}
-
-            {karaokeGroups.length === 0 ? (
-              <div aria-label={t("library:emptyTitle")} className="grid gap-3 p-8 text-center">
-                <h2 className="m-0 text-lg font-semibold text-foreground">{t("library:emptyTitle")}</h2>
-                <p className="m-0 text-sm font-medium text-muted-foreground">{t("library:emptyBody")}</p>
-                <Button onClick={navigateAdd} className="mx-auto gap-2">
-                  <Icon name="plus" />
-                  {t("common:nav.add")}
-                </Button>
-              </div>
-            ) : null}
+            <div className="recordStackHead">
+              <Eyebrow className="m-0">{t("library:shelfHeader")}</Eyebrow>
+              <span className="tabular-nums">{karaokeGroups.length}</span>
+            </div>
+            {homeLook === "discs" ? <RecordRow items={libraryRecords} /> : <RecordStack items={libraryRecords} />}
           </section>
         ) : null}
 

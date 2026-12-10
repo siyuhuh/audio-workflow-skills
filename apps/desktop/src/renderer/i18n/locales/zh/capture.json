@@ -103,7 +103,8 @@
     "noMore": "没有更多了",
     "artistSongs": "{{artist}} 的歌",
     "artistAll": "全部 {{count}} 首",
-    "artistFewer": "收起"
+    "artistFewer": "收起",
+    "backToLibrary": "返回曲库"
   },
   "stages": {
     "prepare": "准备",

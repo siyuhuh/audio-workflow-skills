@@ -1399,7 +1399,7 @@ button.uiKey.uiKeyDanger {
 
 /* ── Capture console (Add desk) — jike black recorder deck ─────────── */
 
-.appShell[data-workspace-mode="add"] .studioHeroBand,
+.appShell[data-workspace-mode="home"] .studioHeroBand,
 .studioHeroBand:has(.captureConsole) {
   padding-top: 20px;
   padding-bottom: 20px;
@@ -2197,7 +2197,7 @@ button.uiKey.uiKeyDanger {
    element between the scroller and a plane must keep `transform-style: preserve-3d` and must not
    clip, fade or filter, or the pile goes flat and the records stop hiding one another by depth. */
 
-.appShell[data-has-library="true"][data-workspace-mode="home"] .studioScrollRegion {
+.appShell[data-has-library="true"][data-workspace-mode="home"]:not([data-home-look="discs"]) .studioScrollRegion {
   --record: clamp(280px, 44vw, 560px);
   --record-edge: 24px;
   --record-pitch: 62px;
@@ -2228,7 +2228,7 @@ button.uiKey.uiKeyDanger {
   display: grid;
   justify-items: center;
   /* Records above the eye are drawn higher than they are laid out: room for the first one. */
-  padding: 36px 0 34vh;
+  padding: 36px 0 46vh;
   transform-style: preserve-3d;
 }
 
@@ -2358,6 +2358,54 @@ button.uiKey.uiKeyDanger {
   transition: background-color 320ms ease;
 }
 
+/* Pointed at for a moment, the record shows its whole picture: a sheet hinged on the lower edge of
+   the title, lying folded under the record, that unrolls downwards in front of the pile. It hangs
+   nearer than the fronts of the records below it, so nothing cuts through it. The pointer goes
+   through it: the records behind it can still be reached. */
+.stackRecordSheet {
+  position: absolute;
+  left: 0;
+  top: calc(50% + var(--record-edge) / 2);
+  width: var(--record);
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: var(--spine);
+  transform: translateZ(calc(var(--record) / 2)) rotateX(-88deg);
+  transform-origin: 50% 0;
+  backface-visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 300ms var(--motion-ease-out),
+    opacity 160ms ease;
+}
+
+.stackRecordSheet img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* under the title's edge the sheet is in its shadow */
+.stackRecordSheet::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, rgb(0 0 0 / 0.42), transparent 16%);
+}
+
+.stackRecord:not([data-disabled="true"]):hover .stackRecordSheet,
+.stackRecord:not([data-disabled="true"]):focus-within .stackRecordSheet {
+  transform: translateZ(calc(var(--record) / 2)) rotateX(-7deg);
+  opacity: 1;
+  /* a pointer on its way through the pile does not open every record it crosses */
+  transition:
+    transform 460ms var(--motion-ease-out) 200ms,
+    opacity 200ms ease 200ms;
+}
+
 .stackRecordName {
   flex: 1 1 auto;
   min-width: 0;
@@ -2441,51 +2489,221 @@ button.uiKey.uiKeyDanger {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stackRecordBody {
+  .stackRecordBody,
+  .stackRecordSheet {
     transition-duration: 1ms;
   }
 }
 
-/* ── Home: songs as picture discs ─────────────────────────────────────
-   No boxes. A song is its disc, a title and one dim line; sections are divided by one hairline. */
+/* ── Home: songs as a row of picture discs ────────────────────────────
+   The other look of Home, chosen in Settings. One row seen in perspective: the disc in the middle
+   faces you, the others stand turned away to both sides, and scrolling sideways carries each disc
+   through the middle. A disc's turn, depth, light and words follow its own place in the scroller
+   (a view timeline), so no script runs per frame. As in the pile, every element between the
+   scroller and a disc keeps `transform-style: preserve-3d`. */
+
+.recordRow {
+  --disc: clamp(200px, min(36vw, 50vh), 440px);
+  margin-inline: calc(-1 * clamp(20px, 4vw, 48px));
+  padding-block: clamp(34px, 8vh, 96px) 132px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  perspective: calc(var(--disc) * 2.6);
+  perspective-origin: 50% 42%;
+  /* discs leave at the window's edges without a cut */
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+}
+
+.recordRow::-webkit-scrollbar {
+  display: none;
+}
+
+.recordRowTrack {
+  display: flex;
+  width: max-content;
+  /* the first and the last disc can rest in the middle; neighbours overlap by 0.4 of a disc */
+  padding-inline: calc(50% - var(--disc) * 0.3);
+  transform-style: preserve-3d;
+  /* the track's own plane is in front of the discs that stand back */
+  pointer-events: none;
+}
+
+.rowRecord {
+  position: relative;
+  flex: 0 0 var(--disc);
+  margin-inline: calc(var(--disc) * -0.2);
+  scroll-snap-align: center;
+  transform-style: preserve-3d;
+  view-timeline: --row-record inline;
+  /* its own box stands flat in front of the discs that are turned away: only a disc and the
+     words under the middle one take the pointer */
+  pointer-events: none;
+}
+
+.rowRecordPlay,
+.rowRecordText {
+  pointer-events: auto;
+}
+
+.rowRecordTurn {
+  transform-style: preserve-3d;
+}
+
+.rowRecordPlay {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  transform-style: preserve-3d;
+}
+
+.rowRecordPlay:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 6px;
+}
+
+.rowRecord[data-disabled="true"] .rowRecordPlay {
+  cursor: default;
+}
+
+.rowRecordText {
+  position: absolute;
+  top: calc(100% + 26px);
+  left: 50%;
+  display: grid;
+  gap: 10px;
+  width: calc(var(--disc) * 1.5);
+  transform: translateX(-50%);
+  text-align: center;
+}
+
+.rowRecordTitle {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.rowRecordLine {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  color: var(--muted-foreground);
+  font-size: var(--type-label);
+}
+
+.rowRecordLine button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.rowRecordLine button:hover,
+.rowRecordLine button:focus-visible {
+  color: var(--foreground);
+}
+
+.rowRecordLine button[data-danger="true"]:hover,
+.rowRecordLine button[data-danger="true"]:focus-visible {
+  color: var(--destructive);
+}
+
+@supports (animation-timeline: view()) {
+  .rowRecordTurn {
+    animation: rowRecordTurn linear both;
+    animation-timeline: --row-record;
+  }
+
+  .rowRecordText {
+    animation: rowRecordText linear both;
+    animation-timeline: --row-record;
+  }
+
+  /* The light stays in the room: it moves over a disc as the disc crosses the window. */
+  .rowRecord .recordDiscSheen {
+    animation: rowRecordLight linear both;
+    animation-timeline: --row-record;
+  }
+}
+
+/* 0% is a disc coming in at the right edge, 50% the middle, 100% leaving at the left. */
+@keyframes rowRecordTurn {
+  0% {
+    transform: translateZ(calc(var(--disc) * -0.86)) rotateY(-60deg);
+  }
+  37% {
+    transform: translateZ(calc(var(--disc) * -0.46)) rotateY(-54deg);
+  }
+  50% {
+    transform: translateZ(0) rotateY(0deg);
+  }
+  63% {
+    transform: translateZ(calc(var(--disc) * -0.46)) rotateY(54deg);
+  }
+  100% {
+    transform: translateZ(calc(var(--disc) * -0.86)) rotateY(60deg);
+  }
+}
+
+@keyframes rowRecordText {
+  0%,
+  44% {
+    opacity: 0;
+    visibility: hidden;
+  }
+  50% {
+    opacity: 1;
+    visibility: visible;
+  }
+  56%,
+  100% {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+@keyframes rowRecordLight {
+  from {
+    transform: rotate(-64deg);
+  }
+  to {
+    transform: rotate(64deg);
+  }
+}
+
+/* The disc itself. Every disc has the same grooves, hub and light, whatever its picture. */
 
 .recordDisc {
-  --disc-tilt-x: 16deg;
-  --disc-tilt-y: -18deg;
-  --disc-turn: 0deg;
   position: relative;
   display: block;
   width: 100%;
   aspect-ratio: 1;
-  perspective: 900px;
+  transform-style: preserve-3d;
+  transition: transform 420ms var(--motion-ease-out);
   pointer-events: none;
 }
 
-.recordDiscShadow {
-  position: absolute;
-  inset: 6% 2% -8% 10%;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, oklch(0 0 0 / 0.34), oklch(0 0 0 / 0.14) 55%, transparent);
-  transform: scaleY(0.82);
-  transition: opacity var(--motion-duration-slow) var(--motion-ease-out);
-}
-
-.recordDiscBody {
-  position: absolute;
-  inset: 0;
-  transform: rotateX(var(--disc-tilt-x)) rotateY(var(--disc-tilt-y)) rotate(var(--disc-turn));
-  transform-style: preserve-3d;
-  transition: transform 620ms var(--motion-ease-out);
-  will-change: transform;
-}
-
-/* The edge of the disc: the same circle a little behind the face, seen only when it lies tilted. */
+/* The edge of the disc: the same circle a little behind the face, seen when the disc stands turned. */
 .recordDiscRim {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: linear-gradient(120deg, oklch(0.86 0.004 128), oklch(0.56 0.006 128) 60%, oklch(0.74 0.004 128));
-  transform: translateZ(-5px);
+  background: linear-gradient(120deg, oklch(0.84 0.004 128), oklch(0.42 0.006 128) 55%, oklch(0.7 0.004 128));
+  transform: translateZ(-7px);
 }
 
 .recordDiscFace {
@@ -2495,8 +2713,8 @@ button.uiKey.uiKeyDanger {
   border-radius: 50%;
   background: oklch(0.2 0.012 135);
   /* closest-side keeps the stops on the circle: 100 % is the disc's edge */
-  -webkit-mask-image: radial-gradient(closest-side, transparent 0 11%, #000 11.6%);
-  mask-image: radial-gradient(closest-side, transparent 0 11%, #000 11.6%);
+  -webkit-mask-image: radial-gradient(closest-side, transparent 0 3.4%, #000 3.9%);
+  mask-image: radial-gradient(closest-side, transparent 0 3.4%, #000 3.9%);
 }
 
 .recordDiscArt {
@@ -2511,7 +2729,7 @@ button.uiKey.uiKeyDanger {
   );
 }
 
-/* The letters sit on the upper half, clear of the hub, like a label printed on the disc. */
+/* The letters sit on the upper half, clear of the label, like a title printed on the disc. */
 .recordDiscInitials {
   position: absolute;
   top: 17%;
@@ -2539,33 +2757,59 @@ button.uiKey.uiKeyDanger {
   opacity: 1;
 }
 
-/* Printed on top of the picture: the clear hub with its rings, the outer edge, and a fixed light. */
+/* Pressed into the picture: fine grooves, and the picture a little darker towards the edge. */
+.recordDiscGrooves {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    repeating-radial-gradient(
+      circle closest-side,
+      oklch(0 0 0 / 0.13) 0 0.5%,
+      oklch(1 0 0 / 0.035) 0.5% 0.9%,
+      transparent 0.9% 1.7%
+    ),
+    radial-gradient(closest-side, transparent 0 58%, oklch(0 0 0 / 0.3) 100%);
+}
+
+/* One light for every disc: two wedges across the grooves, and a soft gloss from the upper left. */
 .recordDiscSheen {
   position: absolute;
   inset: 0;
   border-radius: 50%;
   background:
-    radial-gradient(
-      closest-side,
-      transparent 0 11.6%,
-      oklch(0.98 0 0 / 0.92) 11.6% 13%,
-      oklch(0.78 0.004 128 / 0.8) 13% 24%,
-      oklch(0.98 0 0 / 0.7) 24% 25%,
-      oklch(0.9 0.004 128 / 0.4) 25% 34%,
-      oklch(0 0 0 / 0.26) 34% 34.8%,
-      transparent 34.8% 97.4%,
-      oklch(1 0 0 / 0.5) 97.4% 98.4%,
-      oklch(0.82 0.004 128 / 0.9) 98.4%
-    ),
     conic-gradient(
-      from 28deg,
+      from 20deg,
       transparent 0deg,
-      oklch(1 0 0 / 0.2) 22deg,
-      transparent 52deg,
+      oklch(1 0 0 / 0.06) 14deg,
+      oklch(1 0 0 / 0.36) 30deg,
+      oklch(1 0 0 / 0.08) 46deg,
+      transparent 62deg,
       transparent 180deg,
-      oklch(1 0 0 / 0.13) 204deg,
-      transparent 236deg
-    );
+      oklch(1 0 0 / 0.05) 194deg,
+      oklch(1 0 0 / 0.24) 210deg,
+      oklch(1 0 0 / 0.06) 226deg,
+      transparent 242deg
+    ),
+    linear-gradient(140deg, oklch(1 0 0 / 0.1), transparent 42%);
+}
+
+/* The label and the edge: a dark label with one bright ring round the spindle hole, and a lit rim. */
+.recordDiscHub {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    transparent 0 3.9%,
+    oklch(0.94 0.004 128 / 0.95) 3.9% 5%,
+    oklch(0.17 0.012 135 / 0.94) 5% 15.4%,
+    oklch(1 0 0 / 0.42) 15.4% 15.9%,
+    oklch(0 0 0 / 0.3) 15.9% 16.6%,
+    transparent 16.6% 97.4%,
+    oklch(1 0 0 / 0.5) 97.4% 98.4%,
+    oklch(0.8 0.004 128 / 0.9) 98.4%
+  );
 }
 
 @keyframes recordDiscSpin {
@@ -2574,230 +2818,43 @@ button.uiKey.uiKeyDanger {
   }
 }
 
-/* Pointed at: the disc turns to face you and plays. The light stays where it is. */
-.shelfDiscPlay:not(:disabled):hover .recordDiscBody,
-.shelfDiscPlay:not(:disabled):focus-visible .recordDiscBody,
-.heroRecord[data-enabled="true"]:hover .recordDiscBody,
-.heroRecordDisc:not(:disabled):focus-visible .recordDiscBody {
-  transform: rotateX(0deg) rotateY(0deg) rotate(var(--disc-turn)) scale(1.04);
+/* Pointed at: the disc comes a little forward and plays. The light stays where it is. */
+.rowRecord:not([data-disabled="true"]) .rowRecordPlay:hover .recordDisc,
+.rowRecord:not([data-disabled="true"]) .rowRecordPlay:focus-visible .recordDisc {
+  transform: scale(1.035);
 }
 
-.shelfDiscPlay:not(:disabled):hover .recordDiscArt,
-.shelfDiscPlay:not(:disabled):focus-visible .recordDiscArt,
-.heroRecord[data-enabled="true"]:hover .recordDiscArt,
-.heroRecordDisc:not(:disabled):focus-visible .recordDiscArt {
+.rowRecord:not([data-disabled="true"]) .rowRecordPlay:hover .recordDiscArt,
+.rowRecord:not([data-disabled="true"]) .rowRecordPlay:focus-visible .recordDiscArt {
   animation: recordDiscSpin 5.4s linear infinite;
 }
 
-.shelfDiscPlay:active .recordDiscBody,
-.heroRecordDisc:active .recordDiscBody {
+.rowRecord:not([data-disabled="true"]) .rowRecordPlay:active .recordDisc {
   transition-duration: var(--motion-duration-fast);
-  transform: rotateX(0deg) rotateY(0deg) rotate(var(--disc-turn)) scale(0.97);
+  transform: scale(0.98);
 }
 
-/* The song to go on with: text on the left, a large disc that runs off the right edge. */
-.heroRecord {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(220px, 34vw, 400px);
-  align-items: center;
-  gap: clamp(20px, 4vw, 56px);
+.rowRecord[data-disabled="true"] .recordDiscArt img {
+  filter: grayscale(1) brightness(0.6);
 }
 
-.heroRecordText {
-  display: grid;
-  gap: 14px;
-  min-width: 0;
-}
-
-.heroRecordTitle {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  color: var(--foreground);
-  font-size: clamp(1.5rem, 3vw, 2.375rem);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.16;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-}
-
-.heroRecordNote {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--type-body);
-}
-
-.heroRecordKeys {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-  margin-top: 6px;
-}
-
-.heroRecordDisc {
-  display: block;
-  width: 118%;
-  padding: 0;
-  border: 0;
-  background: none;
-  cursor: pointer;
-}
-
-.heroRecordDisc:disabled {
-  cursor: default;
-}
-
-.heroRecordDisc:focus-visible,
-.shelfDiscPlay:focus-visible {
-  outline: none;
-}
-
-.recordShelf {
-  display: grid;
-  gap: 22px;
-}
-
-.recordShelfHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 14px;
-  border-top: 1px solid var(--rule);
-  color: var(--muted-foreground);
-  font-family: var(--font-mono);
-  font-size: var(--type-caption);
-}
-
-.recordShelfGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  gap: 40px clamp(20px, 3vw, 40px);
-}
-
-.shelfDisc {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.shelfDisc[data-disabled="true"] .recordDisc {
-  opacity: 0.5;
-}
-
-.shelfDiscPlay {
-  display: block;
+/* The row takes the whole width of the window; the label line above it keeps the page's measure. */
+.appShell[data-home-look="discs"][data-has-library="true"][data-workspace-mode="home"] .studioDeckInner {
   width: 100%;
-  margin-bottom: 12px;
-  padding: 0;
-  border: 0;
-  background: none;
-  cursor: pointer;
 }
 
-.shelfDiscPlay:disabled {
-  cursor: default;
-}
-
-.shelfDiscTitle {
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--foreground);
-  font-size: var(--type-title);
-  font-weight: 600;
-  line-height: 1.34;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-/* One line under the title: a note about the song, or the two keys once the song is pointed at. */
-.shelfDiscLine {
-  position: relative;
-  min-height: 20px;
-  color: var(--muted-foreground);
-  font-size: var(--type-label);
-  line-height: 20px;
-}
-
-.shelfDiscNote {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
-}
-
-.shelfDiscKeys {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  gap: 14px;
-  opacity: 0;
-  transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
-}
-
-.shelfDiscKeys button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--muted-foreground);
-  font: inherit;
-  cursor: pointer;
-  transition: color var(--motion-duration-fast) var(--motion-ease-out);
-}
-
-.shelfDiscKeys button:hover,
-.shelfDiscKeys button:focus-visible {
-  outline: none;
-  color: var(--foreground);
-}
-
-.shelfDiscKeys button[data-danger="true"]:hover,
-.shelfDiscKeys button[data-danger="true"]:focus-visible {
-  color: var(--destructive);
-}
-
-.shelfDisc:hover .shelfDiscKeys,
-.shelfDisc:focus-within .shelfDiscKeys {
-  opacity: 1;
-}
-
-.shelfDisc:hover .shelfDiscNote,
-.shelfDisc:focus-within .shelfDiscNote {
-  opacity: 0;
-}
-
-@media (hover: none) {
-  .shelfDiscKeys {
-    position: static;
-    opacity: 1;
-  }
-  .shelfDiscNote:empty {
-    display: none;
-  }
-}
-
-@media (max-width: 640px) {
-  .heroRecord {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .heroRecordDisc {
-    width: min(100%, 320px);
-    order: -1;
-  }
+.appShell[data-home-look="discs"][data-has-library="true"][data-workspace-mode="home"] .recordStackHead {
+  width: min(1040px, 100%);
+  margin-inline: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .recordDiscBody {
-    transition-duration: 1ms;
+  .recordDisc {
+    transition: none;
   }
-  .shelfDiscPlay:not(:disabled):hover .recordDiscArt,
-  .shelfDiscPlay:not(:disabled):focus-visible .recordDiscArt,
-  .heroRecord[data-enabled="true"]:hover .recordDiscArt,
-  .heroRecordDisc:not(:disabled):focus-visible .recordDiscArt {
+
+  .rowRecord:not([data-disabled="true"]) .rowRecordPlay:hover .recordDiscArt,
+  .rowRecord:not([data-disabled="true"]) .rowRecordPlay:focus-visible .recordDiscArt {
     animation: none;
   }
 }
@@ -4636,16 +4693,16 @@ select:focus-visible {
   padding-block: clamp(24px, 5vh, 64px);
 }
 
-.appShell[data-has-workspace="true"][data-workspace-mode="add"] .studioHeroBand {
+.appShell[data-has-workspace="true"][data-workspace-mode="home"] .studioHeroBand {
   padding-bottom: 20px;
 }
 
-.appShell[data-has-workspace="true"][data-workspace-mode="add"] .importFlow {
+.appShell[data-has-workspace="true"][data-workspace-mode="home"] .importFlow {
   gap: 20px;
   padding-block: clamp(16px, 3vh, 36px);
 }
 
-.appShell[data-has-workspace="true"][data-workspace-mode="add"] .studioDeck {
+.appShell[data-has-workspace="true"][data-workspace-mode="home"] .studioDeck {
   padding-top: 20px;
 }
 
@@ -6740,19 +6797,29 @@ select:focus-visible {
   padding-bottom: 24px;
 }
 
-.appShell[data-has-library="true"][data-workspace-mode="home"] .brandHeroTitle {
-  font-size: clamp(22px, 2.6vw, 30px);
-  letter-spacing: -0.025em;
-}
-
-.appShell[data-has-library="true"][data-workspace-mode="home"] .brandHeroLead {
-  display: none;
-}
-
-/* Home with songs: no introduction at all. The page opens on the record to go on with; Add and
-   Room are in the nav capsule. */
+/* Home with songs: no introduction. The page opens on the box that finds or takes a song, and
+   under it the songs; a search puts its results where the songs are until it is left. */
 .appShell[data-has-library="true"][data-workspace-mode="home"] .studioHeroBand {
-  display: none;
+  padding-top: 18px;
+  padding-bottom: 0;
+}
+
+.appShell[data-has-library="true"][data-workspace-mode="home"] .importFlow {
+  gap: 0;
+  padding-block: 0;
+}
+
+.appShell[data-has-library="true"][data-workspace-mode="home"] .importComposer {
+  border-radius: var(--radius-lg);
+}
+
+.appShell[data-has-library="true"][data-workspace-mode="home"] .importComposerField {
+  min-height: 56px;
+  padding: 6px 6px 6px 16px;
+}
+
+.importComposerField[data-adjust="true"] {
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
 }
 
 .appShell[data-has-library="true"][data-workspace-mode="home"] .studioDeck {

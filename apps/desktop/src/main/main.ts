@@ -30,9 +30,11 @@ import type {
   UpdateRecordingMixRequest,
   UrlMetadataPreview,
   MediaSearchSource,
+  TvLinkStatus,
   UserSettings,
   YoutubeSearchResult
 } from "../shared/types.js";
+import { normalizeHomeLook } from "../shared/types.js";
 import type { JobEvent } from "../shared/job-events.js";
 import { classifyError } from "./lib/errorReason.js";
 import { loadRoomQueue, saveRoomQueue } from "./lib/roomQueueStore.js";
@@ -41,6 +43,8 @@ import { coverContentType, songCover } from "./lib/songCover.js";
 import { remoteRoomPage } from "./lib/remotePage.js";
 import { MEDIA_SEARCH_PAGE_SIZE, mergeMediaSearchResults, normalizeSearchSources } from "../shared/mediaSearch.js";
 import { artistSongs } from "./lib/artistSongs.js";
+import { mvLyrics, tvLinkStatus } from "./lib/tvLink.js";
+import { clearTvCache, setMvCacheLimit, storageStatus } from "./lib/storage.js";
 import { JobRetryStore } from "./lib/jobRetryStore.js";
 import { partialPlaybackAssets } from "./lib/partialPlayback.js";
 import { prefetchUrlMetadata } from "./lib/urlMetadata.js";
@@ -93,7 +97,9 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
   hfToken: null,
   hfEndpoint: null,
   separatorModelDir: null,
-  searchSources: ["youtube", "bilibili"]
+  searchSources: ["youtube", "bilibili"],
+  homeLook: "pile",
+  lyricsCatalogue: true
 };
 let userSettings: UserSettings = { ...DEFAULT_USER_SETTINGS };
 let webApiServer: Server | null = null;
@@ -351,6 +357,25 @@ app.whenReady().then(() => {
   });
 });
 
+/**
+ * Whether Studio opens at login. Only the installed app can say or change it: a development run
+ * would put Electron itself on the login list.
+ */
+function openAtLogin(): boolean | null {
+  if (!app.isPackaged || (process.platform !== "darwin" && process.platform !== "win32")) {
+    return null;
+  }
+  try {
+    return app.getLoginItemSettings().openAtLogin;
+  } catch {
+    return null;
+  }
+}
+
+async function tvLink(): Promise<TvLinkStatus> {
+  return { ...(await tvLinkStatus()), openAtLogin: openAtLogin() };
+}
+
 app.on("window-all-closed", () => {
   for (const child of runningJobs.values()) {
     terminateChildProcess(child);
@@ -521,6 +546,21 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("artist:songs", (_event, query: string) => {
     return artistSongs(String(query ?? ""));
+  });
+
+  ipcMain.handle("tv:link", () => tvLink());
+  ipcMain.handle("tv:mv-lyrics", (_event, mediaId: unknown) => mvLyrics(String(mediaId ?? "")));
+
+  ipcMain.handle("storage:status", () => storageStatus(defaultDesktopOutputRoot()));
+  ipcMain.handle("storage:mv-limit", (_event, megabytes: number) => setMvCacheLimit(defaultDesktopOutputRoot(), megabytes));
+  ipcMain.handle("storage:clear-tv-cache", () => clearTvCache(defaultDesktopOutputRoot()));
+
+  ipcMain.handle("app:open-at-login", (_event, on: boolean): boolean | null => {
+    if (openAtLogin() === null) {
+      return null;
+    }
+    app.setLoginItemSettings({ openAtLogin: Boolean(on) });
+    return openAtLogin();
   });
 
   ipcMain.handle("metadata:prefetch", async (_event, input: string): Promise<UrlMetadataPreview | null> => {
@@ -856,6 +896,12 @@ function mergeUserSettings(current: UserSettings, patch: Partial<UserSettings> |
     // An empty or unknown choice keeps the current one: a search needs somewhere to look.
     next.searchSources = normalizeSearchSources(patch.searchSources, current.searchSources);
   }
+  if ("homeLook" in patch) {
+    next.homeLook = normalizeHomeLook(patch.homeLook);
+  }
+  if ("lyricsCatalogue" in patch) {
+    next.lyricsCatalogue = patch.lyricsCatalogue !== false;
+  }
   return next;
 }
 
@@ -1051,7 +1097,7 @@ async function executeAudioWorkflowJob(jobId: string, options: JobOptions, emitL
       return true;
     };
 
-    const emitFailure = (exitCode: number | null, signal: NodeJS.Signals | null): void => {
+    const emitFailure = (exitCode: number | null, signal: NodeJS.Signals | null): JobFailedEvent["reason"] => {
       const tail = stderrTail.join("\n");
       const classified = classifyError(tail, exitCode, signal);
       const failedEvent: JobFailedEvent = {
@@ -1066,6 +1112,7 @@ async function executeAudioWorkflowJob(jobId: string, options: JobOptions, emitL
       }
       broadcastJobFailed(failedEvent);
       broadcastJobEvent(failedEvent);
+      return classified.reason;
     };
 
     child.stdout.on("data", (buffer: Buffer) => {
@@ -1136,9 +1183,9 @@ async function executeAudioWorkflowJob(jobId: string, options: JobOptions, emitL
       }
       const rawParsed = { ...parseGeneratedOutput(output), outputDir: jobOptions.outputDir };
       const parsed = success ? simplifyKaraokeOutput(jobOptions, rawParsed, startedAtMs) : rawParsed;
-      if (!success) {
-        emitFailure(exitCode, signal);
-      }
+      // Why it failed, for whoever asked for the job over the local API (the TV's song server
+      // says it on the phones); the window gets the same reason through the failed event.
+      const errorReason = success ? null : emitFailure(exitCode, signal);
       let historyEntry = success ? createSavedHistoryEntry(jobId, jobOptions, parsed, startedAtMs) : null;
       const discovered = historyEntry ? null : discoverAssets(jobOptions, parsed, startedAtMs);
       const fallbackAssets = discovered?.assets ?? [];
@@ -1201,7 +1248,8 @@ async function executeAudioWorkflowJob(jobId: string, options: JobOptions, emitL
         primarySubtitle: historyEntry?.primarySubtitle ?? null,
         primaryMedia: historyEntry?.primaryMedia ?? null,
         playbackBundle: historyEntry?.playbackBundle ?? buildPlaybackBundle(jobOptions, fallbackAssets),
-        historyEntry
+        historyEntry,
+        errorReason
       });
     });
   });
@@ -1448,6 +1496,16 @@ async function handleWebApiRequest(request: IncomingMessage, response: ServerRes
       return;
     }
 
+    if (request.method === "GET" && pathname === "/api/storage") {
+      sendJson(response, await storageStatus(defaultDesktopOutputRoot()));
+      return;
+    }
+
+    if (request.method === "GET" && pathname === "/api/tv-link") {
+      sendJson(response, await tvLink());
+      return;
+    }
+
     if (request.method === "GET" && pathname === "/api/room/status") {
       assertRoomAccess(request, url);
       sendJson(response, roomStatus());
@@ -1619,7 +1677,14 @@ async function handleWebApiRequest(request: IncomingMessage, response: ServerRes
 
     if (pathname === "/api/media-search") {
       // Both platforms at once, ranked by the rule Studio's own search uses. For the phone page.
-      const { query, appendKaraoke, page } = await readJsonBody<{ query?: string; appendKaraoke?: boolean; page?: number }>(request);
+      // `sources` lets a caller with its own choice of sites (the TV's song server) ask only those;
+      // without it the sites are the ones chosen in Settings.
+      const { query, appendKaraoke, page, sources } = await readJsonBody<{
+        query?: string;
+        appendKaraoke?: boolean;
+        page?: number;
+        sources?: unknown;
+      }>(request);
       const q = String(query ?? "").trim();
       if (!q) {
         sendText(response, 400, "Search query is empty.");
@@ -1629,7 +1694,7 @@ async function handleWebApiRequest(request: IncomingMessage, response: ServerRes
         sendText(response, 400, `Search query is too long (max ${MEDIA_SEARCH_MAX_QUERY_CHARS} characters).`);
         return;
       }
-      sendJson(response, await runSourcesSearch(q, Boolean(appendKaraoke), searchPage(page)));
+      sendJson(response, await runSourcesSearch(q, Boolean(appendKaraoke), searchPage(page), sources));
       return;
     }
 
@@ -3765,8 +3830,14 @@ function searchPage(value: unknown): number {
  * One search over the sources chosen in Settings, joined and ranked. A source that fails is left
  * out; the search fails only when every source did.
  */
-async function runSourcesSearch(query: string, appendKaraoke: boolean, page = 1): Promise<YoutubeSearchResult[]> {
-  const sources = normalizeSearchSources(userSettings.searchSources, defaultSearchSources());
+async function runSourcesSearch(
+  query: string,
+  appendKaraoke: boolean,
+  page = 1,
+  asked?: unknown
+): Promise<YoutubeSearchResult[]> {
+  const chosen = normalizeSearchSources(userSettings.searchSources, defaultSearchSources());
+  const sources = Array.isArray(asked) ? normalizeSearchSources(asked, chosen) : chosen;
   const found = await Promise.allSettled(
     sources.map((source) =>
       source === "youtube" ? runYoutubeSearch(query, appendKaraoke, page) : runBilibiliSearch(query, appendKaraoke, page)
@@ -3775,7 +3846,10 @@ async function runSourcesSearch(query: string, appendKaraoke: boolean, page = 1)
   if (found.every((batch) => batch.status === "rejected")) {
     throw (found[0] as PromiseRejectedResult).reason;
   }
-  return mergeMediaSearchResults(found.map((batch) => (batch.status === "fulfilled" ? batch.value : null)));
+  return mergeMediaSearchResults(
+    found.map((batch) => (batch.status === "fulfilled" ? batch.value : null)),
+    query
+  );
 }
 
 async function runMediaSearch(
@@ -4396,6 +4470,11 @@ function buildAudioSubtitlesArgs(options: JobOptions): string[] {
   }
   if (options.simplifiedChinese) {
     args.push("--simplified-chinese");
+  }
+  if (options.workflowMode === "karaoke" && userSettings.lyricsCatalogue) {
+    // Only reached for a song whose words were recognised from the audio; the script asks the
+    // catalogue then and keeps the recognised lyrics when nothing there fits the recording.
+    args.push("--lyrics-catalogue", "lrclib");
   }
 
   args.push(input);

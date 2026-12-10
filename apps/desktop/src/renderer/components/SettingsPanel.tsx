@@ -1,13 +1,24 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import type { AccentColor, AppLocale, MediaSearchSource, ThemeMode, UvrDetectionResult } from "../../shared/types";
-import { MEDIA_SEARCH_SOURCES } from "../../shared/types";
+import type {
+  AccentColor,
+  AppLocale,
+  HomeLook,
+  MediaSearchSource,
+  StorageStatus,
+  ThemeMode,
+  TvLinkStatus,
+  UvrDetectionResult
+} from "../../shared/types";
+import { HOME_LOOKS, MEDIA_SEARCH_SOURCES } from "../../shared/types";
 import { motionDuration, motionEase } from "../lib/motion";
 import type { Translator } from "../lib/types";
 import { cn } from "../lib/cn";
 import { Button } from "./ui/Button";
 import { Eyebrow } from "./ui/Eyebrow";
 import { LanguageSwitcher } from "./LanguageSwitcher";
+import { TvLinkSection } from "./TvLinkSection";
+import { StorageSection } from "./StorageSection";
 
 const THEME_MODES: readonly ThemeMode[] = ["system", "light", "dark"] as const;
 const ACCENT_COLORS: readonly AccentColor[] = ["sage", "slate", "ink", "clay"] as const;
@@ -36,8 +47,20 @@ interface SettingsPanelProps {
   hfToken: string | null;
   hfEndpoint: string | null;
   separatorModelDir: string | null;
+  homeLook: HomeLook;
+  onHomeLookChange: (look: HomeLook) => void | Promise<void>;
   searchSources: MediaSearchSource[];
+  /** The TV song server and the TV, asked again every few seconds while the panel is open. */
+  loadTvLink: () => Promise<TvLinkStatus>;
+  setOpenAtLogin?: (on: boolean) => Promise<boolean | null>;
+  /** What the library and the TV's caches weigh, asked again every few seconds while the panel is open. */
+  loadStorage: () => Promise<StorageStatus>;
+  setMvCacheLimit?: (megabytes: number) => Promise<StorageStatus>;
+  clearTvCache?: () => Promise<StorageStatus>;
   onSearchSourcesChange: (sources: MediaSearchSource[]) => void | Promise<void>;
+  /** Whether a song's recognised lyrics are looked up in the public catalogue of synced lyrics. */
+  lyricsCatalogue: boolean;
+  onLyricsCatalogueChange: (on: boolean) => void | Promise<void>;
   uvrDetection: UvrDetectionResult | null;
   onThemeModeChange: (themeMode: ThemeMode) => void | Promise<void>;
   onAccentColorChange: (accentColor: AccentColor) => void | Promise<void>;
@@ -84,8 +107,17 @@ export function SettingsPanel({
   hfToken,
   hfEndpoint,
   separatorModelDir,
+  homeLook,
+  onHomeLookChange,
   searchSources,
   onSearchSourcesChange,
+  lyricsCatalogue,
+  onLyricsCatalogueChange,
+  loadTvLink,
+  setOpenAtLogin,
+  loadStorage,
+  setMvCacheLimit,
+  clearTvCache,
   uvrDetection,
   onThemeModeChange,
   onAccentColorChange,
@@ -209,6 +241,24 @@ export function SettingsPanel({
                   );
                 })}
               </div>
+              <p className="m-0 mt-1 text-xs font-medium text-muted-foreground">{t("settings:appearance.homeLabel")}</p>
+              <div role="group" aria-label={t("settings:appearance.homeLabel")} className="grid grid-cols-2 gap-2">
+                {HOME_LOOKS.map((look) => {
+                  const selected = look === homeLook;
+                  return (
+                    <button
+                      key={look}
+                      type="button"
+                      data-selected={selected}
+                      title={t(`settings:appearance.homeHints.${look}`)}
+                      onClick={() => void onHomeLookChange(look)}
+                      className={cn(choiceClasses, selected && choiceSelectedClasses)}
+                    >
+                      {t(`settings:appearance.homeLooks.${look}`)}
+                    </button>
+                  );
+                })}
+              </div>
             </section>
 
             <section className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs">
@@ -257,6 +307,42 @@ export function SettingsPanel({
                 })}
               </div>
             </section>
+
+            <section className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs">
+              <div>
+                <h3 className="m-0 text-sm font-semibold text-foreground">
+                  {t("settings:lyricsCatalogue.title")}
+                </h3>
+                <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
+                  {t("settings:lyricsCatalogue.description")}
+                </p>
+              </div>
+              <div role="group" aria-label={t("settings:lyricsCatalogue.title")} className="grid grid-cols-2 gap-2">
+                {[true, false].map((on) => (
+                  <button
+                    key={String(on)}
+                    type="button"
+                    aria-pressed={lyricsCatalogue === on}
+                    className={cn(choiceClasses, lyricsCatalogue === on && choiceSelectedClasses)}
+                    onClick={() => void onLyricsCatalogueChange(on)}
+                  >
+                    {t(on ? "settings:lyricsCatalogue.on" : "settings:lyricsCatalogue.off")}
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <TvLinkSection open={open} loadStatus={loadTvLink} setOpenAtLogin={setOpenAtLogin} t={t} />
+
+            <StorageSection
+              open={open}
+              loadStatus={loadStorage}
+              setMvCacheLimit={setMvCacheLimit}
+              clearTvCache={clearTvCache}
+              choiceClasses={choiceClasses}
+              choiceSelectedClasses={choiceSelectedClasses}
+              t={t}
+            />
 
             <section
               id="settings-hf-token"

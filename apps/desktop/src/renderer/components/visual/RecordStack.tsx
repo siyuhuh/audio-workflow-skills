@@ -20,7 +20,8 @@ export interface RecordStackItem {
  * The library as a pile of records seen in real perspective. Every record lies flat: its cover is
  * printed on the top and on the underside, and its title on the front edge, in the cover's colour.
  * The eye is at a fixed height of the page, so a record above it shows its underside, one below it
- * its top, and scrolling carries each record through eye level. Nothing here runs per frame: the
+ * its top, and scrolling carries each record through eye level. Pointed at, a record slides out and
+ * its whole picture unrolls below its edge, in front of the pile. Nothing here runs per frame: the
  * page's scroller holds the perspective and the browser does the rest.
  */
 export function RecordStack({ items }: { items: RecordStackItem[] }) {
@@ -111,6 +112,12 @@ function StackRecord({ item }: { item: RecordStackItem }) {
             </button>
           </span>
         </div>
+        {/* The whole picture, unrolled in front of the pile while the record is pointed at. */}
+        {loaded ? (
+          <div className="stackRecordSheet" aria-hidden="true">
+            {picture(false)}
+          </div>
+        ) : null}
       </div>
     </article>
   );

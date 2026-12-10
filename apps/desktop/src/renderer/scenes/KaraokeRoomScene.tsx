@@ -37,6 +37,7 @@ import { Icon } from "../components/ui/Icon";
 import { type Cue, formatClock } from "../lib/lyrics";
 import { KEY_RANGE, mediaIsReadable, setPitch } from "../lib/pitchShift";
 import { coverInitials } from "../lib/coverInitials";
+import { mediaIdOf } from "../lib/coverImage";
 import { motionDuration, motionEase } from "../lib/motion";
 import { cn } from "../lib/cn";
 import type { Translator } from "../lib/types";
@@ -246,23 +247,25 @@ function saveRecordingCalibration(
   }
 }
 
-// Songs whose Stage lyrics the singer turned off, usually because the MV
-// already shows its own subtitles. Remembered per song package.
+// Songs whose Stage lyrics the singer switched off, and songs whose lyrics the singer switched on
+// again although the MV shows its own. Remembered per song package. A song in neither list shows
+// its lyrics unless its MV, on screen, shows lyrics itself.
 const HIDDEN_LYRICS_STORAGE_KEY = "vocalflow:room-hidden-lyrics";
-const HIDDEN_LYRICS_LIMIT = 500;
+const SHOWN_LYRICS_STORAGE_KEY = "vocalflow:room-shown-lyrics";
+const LYRICS_CHOICE_LIMIT = 500;
 
-function loadHiddenLyricIds(): string[] {
+function loadLyricIds(key: string): string[] {
   try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(HIDDEN_LYRICS_STORAGE_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
   } catch {
     return [];
   }
 }
 
-function saveHiddenLyricIds(ids: string[]): void {
+function saveLyricIds(key: string, ids: string[]): void {
   try {
-    window.localStorage.setItem(HIDDEN_LYRICS_STORAGE_KEY, JSON.stringify(ids.slice(-HIDDEN_LYRICS_LIMIT)));
+    window.localStorage.setItem(key, JSON.stringify(ids.slice(-LYRICS_CHOICE_LIMIT)));
   } catch {
     // The choice still applies for this session when local storage is unavailable.
   }
@@ -409,8 +412,10 @@ export function KaraokeRoomScene({
   const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
   const [lyricsOffsetSec, setLyricsOffsetSec] = useState(0);
   const [openTool, setOpenTool] = useState<RoomTool | null>(null);
-  const [hiddenLyricIds, setHiddenLyricIds] = useState<string[]>(loadHiddenLyricIds);
-  const lyricsHidden = hiddenLyricIds.includes(activeReview.id);
+  const [hiddenLyricIds, setHiddenLyricIds] = useState<string[]>(() => loadLyricIds(HIDDEN_LYRICS_STORAGE_KEY));
+  const [shownLyricIds, setShownLyricIds] = useState<string[]>(() => loadLyricIds(SHOWN_LYRICS_STORAGE_KEY));
+  // Whether this song's MV shows its own lyrics, as the TV song server on this Mac judged it.
+  const [mvLyrics, setMvLyrics] = useState<{ id: string; own: boolean | null } | null>(null);
   const [keyShifts, setKeyShifts] = useState<Record<string, number>>(loadKeyShifts);
   const [keyFailed, setKeyFailed] = useState(false);
   const keyShift = keyShifts[activeReview.id] ?? 0;
@@ -464,6 +469,34 @@ export function KaraokeRoomScene({
     recordingPhase === "recording" ||
     recordingPhase === "saving";
   const stageHasVideo = Boolean(showVisualPreview || showLocalVideo);
+  const lyricsChoice = hiddenLyricIds.includes(activeReview.id)
+    ? false
+    : shownLyricIds.includes(activeReview.id)
+      ? true
+      : null;
+  const reviewMediaId = mediaIdOf(activeReview);
+
+  useEffect(() => {
+    if (!stageHasVideo || !reviewMediaId || !window.audioWorkflow?.mvLyrics) {
+      return;
+    }
+    if (mvLyrics?.id === activeReview.id) {
+      return;
+    }
+    let cancelled = false;
+    const songId = activeReview.id;
+    void window.audioWorkflow
+      .mvLyrics(reviewMediaId)
+      .catch(() => null)
+      .then((own) => {
+        if (!cancelled) {
+          setMvLyrics({ id: songId, own });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeReview.id, reviewMediaId, stageHasVideo, mvLyrics?.id]);
   // A take is mixed from the files as recorded, so a recording is always sung in the original key.
   const mediaReadable = mediaIsReadable(playbackController.mediaUrl);
   const soundingKey = recordingLocked || !mediaReadable ? 0 : keyShift;
@@ -496,6 +529,10 @@ export function KaraokeRoomScene({
   const quietSkip = !recordingLocked && hasPlayableMedia ? quietSkipTarget(cues, playbackController.currentTime) : null;
   const countIn = countInDots(cues, playbackController.currentTime);
   const showStageVisual = !stageHasVideo || stageOnly;
+  // Two sets of words at once are hard to sing from: left alone, the lyrics give way to an MV on
+  // screen that shows its own, and come back with the stage.
+  const mvShowsLyrics = mvLyrics?.id === activeReview.id && mvLyrics.own === true && !showStageVisual;
+  const lyricsHidden = lyricsChoice === null ? mvShowsLyrics : !lyricsChoice;
 
   function chooseStageVideo() {
     setStageOnly(false);
@@ -1023,10 +1060,14 @@ export function KaraokeRoomScene({
   }
 
   function setLyricsVisible(visible: boolean) {
-    const others = hiddenLyricIds.filter((id) => id !== activeReview.id);
-    const next = visible ? others : [...others, activeReview.id];
-    setHiddenLyricIds(next);
-    saveHiddenLyricIds(next);
+    const hidden = hiddenLyricIds.filter((id) => id !== activeReview.id);
+    const shown = shownLyricIds.filter((id) => id !== activeReview.id);
+    const nextHidden = visible ? hidden : [...hidden, activeReview.id];
+    const nextShown = visible ? [...shown, activeReview.id] : shown;
+    setHiddenLyricIds(nextHidden);
+    setShownLyricIds(nextShown);
+    saveLyricIds(HIDDEN_LYRICS_STORAGE_KEY, nextHidden);
+    saveLyricIds(SHOWN_LYRICS_STORAGE_KEY, nextShown);
   }
 
   function toggleMicrophone() {
@@ -1760,8 +1801,13 @@ export function KaraokeRoomScene({
                         {t("room:styleSample")}
                       </strong>
                     </div>
-                    <div className="roomStyleRow" title={t("room:lyricsVisibility.hint")}>
-                      <span className="roomPopoverLabel">{t("room:lyricsVisibility.label")}</span>
+                    <div
+                      className="roomStyleRow"
+                      title={t(lyricsChoice === null && mvShowsLyrics ? "room:lyricsVisibility.mvOwn" : "room:lyricsVisibility.hint")}
+                    >
+                      <span className="roomPopoverLabel">
+                        {t(lyricsChoice === null && mvShowsLyrics ? "room:lyricsVisibility.mvOwnLabel" : "room:lyricsVisibility.label")}
+                      </span>
                       <button
                         type="button"
                         className="roomSwitch"

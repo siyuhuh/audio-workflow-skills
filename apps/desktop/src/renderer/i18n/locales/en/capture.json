@@ -103,7 +103,8 @@
     "noMore": "No more results",
     "artistSongs": "Songs by {{artist}}",
     "artistAll": "All {{count}}",
-    "artistFewer": "Fewer"
+    "artistFewer": "Fewer",
+    "backToLibrary": "Back to my songs"
   },
   "stages": {
     "prepare": "Prepare",

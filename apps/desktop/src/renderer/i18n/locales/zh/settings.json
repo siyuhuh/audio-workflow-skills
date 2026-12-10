@@ -17,6 +17,15 @@
       "slate": "石板灰",
       "ink": "墨黑",
       "clay": "陶土"
+    },
+    "homeLabel": "首页曲库",
+    "homeLooks": {
+      "pile": "唱片堆",
+      "discs": "一排唱片"
+    },
+    "homeHints": {
+      "pile": "所有歌叠成一摞，歌名印在侧边，上下滚动",
+      "discs": "圆形唱片横排，中间一张正对你，左右滚动"
     }
   },
   "language": {
@@ -66,5 +75,49 @@
     "title": "搜索源",
     "description": "搜歌时去哪些视频网站找。YouTube 在中国大陆通常打不开，那里默认只用 Bilibili。",
     "keepOne": "至少保留一个搜索源"
+  },
+  "lyricsCatalogue": {
+    "title": "歌词库",
+    "description": "歌词是从声音里识别出来的，常有错字。开着时，会按歌名和歌手到公开的歌词库（LRCLIB）找带时间的歌词，和这首歌的声音对得上才换上，对不上就保留识别的结果。歌词库会知道你做的是哪首歌。",
+    "on": "找",
+    "off": "不找"
+  },
+  "tv": {
+    "title": "电视",
+    "loginTitle": "后台",
+    "description": "电视上的 VocalFlow 靠这台 Mac 上的点歌服务找歌、点歌。",
+    "server": "点歌服务",
+    "serverOn": "运行中",
+    "serverOnAuto": "运行中，开机会自己启动",
+    "serverOff": "没在运行",
+    "tv": "电视",
+    "tvOn": "已连上",
+    "tvOff": "没连上，上次是 {{ago}}",
+    "tvNever": "还没连过",
+    "unknown": "不知道",
+    "phone": "手机点歌",
+    "serverOffHint": "点歌服务没开，电视会显示找不到 Mac。",
+    "tvOffHint": "打开电视上的 VocalFlow，并确认电视和这台 Mac 连的是同一个 Wi-Fi。",
+    "login": "登录这台 Mac 时自动打开 Studio",
+    "loginDescription": "电视上点新歌要靠 Studio 来做。Mac 重启后没人打开它，新歌就会做不出来。",
+    "ago": {
+      "seconds": "{{count}} 秒前",
+      "minutes": "{{count}} 分钟前",
+      "hours": "{{count}} 小时前"
+    }
+  },
+  "storage": {
+    "title": "占用空间",
+    "description": "曲库和电视缓存在这台 Mac 上占了多少。",
+    "library": "曲库",
+    "mvCache": "MV 缓存",
+    "copies": "电视用的视频副本",
+    "free": "磁盘剩余",
+    "ofLimit": "{{used}} / {{limit}}",
+    "songs": "{{count}} 首",
+    "mvLimit": "电视放过的在线 MV 最多留多少。一首大约 60 MB；满了先删最久没放的。",
+    "mvOff": "不留",
+    "clear": "清理电视缓存（{{size}}）",
+    "clearNote": "不动曲库。下次放这些歌时会重新准备。"
   }
 }
