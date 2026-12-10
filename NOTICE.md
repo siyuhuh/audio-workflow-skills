@@ -20,6 +20,7 @@ white-label builds, and enterprise use.
 ## Outside services the apps ask
 
 - Song lists by artist come from Apple's public iTunes Search API (`itunes.apple.com`, no account or key). The text typed into the search box is sent there to see whether it is an artist's name. Only names and song titles are read; no audio, artwork or preview comes from it.
+- Lyrics may come from LRCLIB (`lrclib.net`, a community catalogue of synced lyrics, no account or key). After a song's words were recognised from its audio, the song's name and artist, read from the video's title, are sent there; an entry's lyrics are used only when they fit the recording. This can be switched off in Settings. The lyrics belong to their authors and publishers and are kept only in the song's folder on the user's computer.
 
 ## Models shipped in the installers
 
