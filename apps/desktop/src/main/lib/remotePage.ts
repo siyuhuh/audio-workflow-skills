@@ -72,6 +72,22 @@ export const remoteRoomPage = `<!doctype html>
   #sheet button { display: block; width: 100%; min-height: 50px; font-size: 16px; text-align: left; border: 0; border-top: 1px solid var(--rule); padding: 0 2px; }
   #sheet button.bad { color: var(--needle); }
   #sheet button.close { text-align: center; color: var(--dim); }
+  #sheet button.main { text-align: center; border: 0; margin-top: 12px; }
+  #sheet .title.full { white-space: normal; }
+  #sheet .frame { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; margin: 4px 0 0; }
+  #sheet .frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #sheet a { display: flex; align-items: center; min-height: 50px; font-size: 16px; color: var(--text); text-decoration: none; border-top: 1px solid var(--rule); padding: 0 2px; }
+  /* A search result: the video's picture (press it to watch the video), two lines of title, the request key. */
+  #results .title { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+  button.shot {
+    position: relative; flex: none; width: 96px; height: 54px; min-height: 0; padding: 0; border: 0; background: var(--ink-raised); overflow: hidden;
+  }
+  button.shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  button.shot::after {
+    content: ""; position: absolute; right: 5px; bottom: 5px; border-style: solid; border-width: 5px 0 5px 8px;
+    border-color: transparent transparent transparent var(--text); filter: drop-shadow(0 0 2px rgba(0, 0, 0, .8));
+  }
+  .tag { display: inline-block; border: 1px solid var(--rule); color: var(--text); padding: 0 4px; margin-right: 6px; line-height: 1.35; }
   #toast {
     position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
     max-width: 86vw; padding: 10px 16px; background: var(--text); color: var(--ink); font-size: 14px;
@@ -141,7 +157,9 @@ export const remoteRoomPage = `<!doctype html>
     zh: {
       name: "你的名字", guest: "访客", other: "English",
       queue: "已点", queueEmpty: "还没有人点歌。", find: "找歌", query: "歌名、歌手", search: "搜索",
-      rule: "歌曲优先，不显示超过 10 分钟的视频。输入歌手的名字，会先列出这位歌手的歌。",
+      rule: "歌曲优先，现场、翻唱、改编版排在后面。点封面可以先看一眼。输入歌手的名字，会先列出这位歌手的歌。",
+      versions: { live: "现场", cover: "翻唱", remix: "改编", instrumental: "伴奏" }, watch: "看一下这个视频",
+      pick: "点这首", openIn: ["在", "里打开"],
       more: "更多结果", noMore: "没有更多了", artist: ["", " 的歌"], all: ["全部 ", " 首"], fewer: "收起",
       searching: "正在搜索…", empty: "没有找到，换个说法试试。", searchFailed: "搜索没成功，稍后再试。",
       add: "点歌", added: "已点", addedToast: "已加入：", alreadyToast: "已经在已点里了：", failed: "没点成功，再试一次。",
@@ -153,7 +171,9 @@ export const remoteRoomPage = `<!doctype html>
     en: {
       name: "Your name", guest: "Guest", other: "中文",
       queue: "Requests", queueEmpty: "No requests yet.", find: "Find a song", query: "Song or artist", search: "Search",
-      rule: "Songs first; videos over 10 minutes are left out. An artist's name brings a list of that artist's songs.",
+      rule: "Songs first; live, cover and remix versions come after. Press a picture to watch first. An artist's name brings a list of that artist's songs.",
+      versions: { live: "Live", cover: "Cover", remix: "Remix", instrumental: "Backing" }, watch: "Watch this video",
+      pick: "Add this one", openIn: ["Open in ", ""],
       more: "More results", noMore: "No more results", artist: ["Songs by ", ""], all: ["All ", ""], fewer: "Fewer",
       searching: "Searching…", empty: "Nothing found. Try other words.", searchFailed: "The search did not work. Try again later.",
       add: "Add", added: "Added", addedToast: "Added: ", alreadyToast: "Already on the list: ", failed: "That did not work. Try again.",
@@ -167,6 +187,7 @@ export const remoteRoomPage = `<!doctype html>
   var t = function () { return copy[language]; };
   var room = { queue: [], nowPlaying: null };
   var sheetId = null;
+  var preview = null;  // the search result whose video is being watched
   var lastResults = null;
   // What the list on screen answers, so "more" asks for the same search again.
   var lastQuery = "", lastPage = 1, noMore = false, searchSeq = 0;
@@ -238,6 +259,8 @@ export const remoteRoomPage = `<!doctype html>
 
   function closeSheet() {
     sheetId = null;
+    preview = null;
+    $("sheet").replaceChildren();  // also stops a video that was being watched
     $("sheet").hidden = true;
     $("shade").hidden = true;
   }
@@ -266,6 +289,85 @@ export const remoteRoomPage = `<!doctype html>
   }
   $("shade").onclick = closeSheet;
 
+  /** The address of a result's picture as a phone can load it: Studio wraps Bilibili's in its own loopback address. */
+  function pictureOf(row) {
+    var address = row.thumbnailUrl || "";
+    // Studio's YouTube search gives no picture; YouTube keeps one for every video at a fixed address.
+    if (!address && row.platform !== "bilibili" && /^[A-Za-z0-9_-]{11}$/.test(row.videoId || "")) {
+      return "https://i.ytimg.com/vi/" + row.videoId + "/mqdefault.jpg";
+    }
+    try {
+      if (address.indexOf("/api/thumbnail?") >= 0) address = new URL(address).searchParams.get("url") || "";
+      if (address.indexOf("//") === 0) address = "https:" + address;
+      var host = new URL(address).hostname;
+      var bilibili = host.slice(-9) === "hdslb.com";
+      if (!bilibili && host.slice(-9) !== "ytimg.com") return "";
+      // Bilibili sends a small copy when asked; the full picture is several hundred kilobytes.
+      if (bilibili && address.indexOf("@") < 0) address += "@320w_180h_1c.jpg";
+      return address.replace("http://", "https://");
+    } catch (error) {
+      return "";
+    }
+  }
+
+  /** The platform's own player for a result, which the phone loads from the platform itself. */
+  function playerOf(row) {
+    var id = row.videoId || "";
+    if (row.platform === "bilibili" && /^BV[0-9A-Za-z]{10}$/.test(id)) {
+      return "https://player.bilibili.com/player.html?isOutside=true&bvid=" + id + "&p=1&danmaku=0&autoplay=0";
+    }
+    if (row.platform !== "bilibili" && /^[A-Za-z0-9_-]{11}$/.test(id)) {
+      return "https://www.youtube.com/embed/" + id + "?playsinline=1&rel=0";
+    }
+    return "";
+  }
+
+  /** The second line of a result: the version the title names, then length, channel and site. */
+  function subOf(row) {
+    var sub = el("div", "sub");
+    if (t().versions[row.version]) sub.append(el("span", "tag", t().versions[row.version]));
+    // The length first: it is what tells a song from a concert, and the end of the line is cut off.
+    sub.append([row.durationLabel, row.channel, row.platform === "bilibili" ? "哔哩哔哩" : "YouTube"].filter(Boolean).join("　·　"));
+    return sub;
+  }
+
+  function openPreview(row) {
+    sheetId = null;
+    preview = row;
+    var site = row.platform === "bilibili" ? "哔哩哔哩" : "YouTube";
+    var parts = [el("div", "title full", row.title), subOf(row)];
+    var address = playerOf(row);
+    if (address) {
+      var frame = el("div", "frame");
+      var player = el("iframe");
+      player.src = address;
+      player.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
+      player.allowFullscreen = true;
+      frame.append(player);
+      parts.push(frame);
+    }
+    var add = el("button", "main", row.added ? t().added : t().pick);
+    add.disabled = Boolean(row.added);
+    add.onclick = function () {
+      press(add, async function () {
+        await enqueue(row.url, row.title);
+        row.added = true;
+        closeSheet();
+        drawResults();
+      });
+    };
+    var open = el("a", "", t().openIn[0] + site + t().openIn[1]);
+    open.href = row.url;
+    open.target = "_blank";
+    open.rel = "noopener";
+    var close = el("button", "close", t().close);
+    close.onclick = closeSheet;
+    parts.push(add, open, close);
+    $("sheet").replaceChildren.apply($("sheet"), parts);
+    $("sheet").hidden = false;
+    $("shade").hidden = false;
+  }
+
   async function enqueue(input, title) {
     var status = await post("/api/room/enqueue", { input: input, title: title, requestedBy: who() });
     show(status);
@@ -278,9 +380,21 @@ export const remoteRoomPage = `<!doctype html>
     $("searchNote").textContent = t().empty;
     $("results").replaceChildren.apply($("results"), lastResults.map(function (row) {
       var line = el("li");
+      var shot = el("button", "shot");
+      shot.setAttribute("aria-label", t().watch);
+      var address = pictureOf(row);
+      if (address) {
+        var picture = el("img");
+        picture.loading = "lazy";
+        picture.referrerPolicy = "no-referrer";  // Bilibili's pictures refuse a page that names itself
+        picture.alt = "";
+        picture.onerror = function () { picture.remove(); };
+        picture.src = address;
+        shot.append(picture);
+      }
+      shot.onclick = function () { openPreview(row); };
       var body = el("div");
-      var platform = row.platform === "bilibili" ? "哔哩哔哩" : "YouTube";
-      body.append(el("div", "title", row.title), el("div", "sub", [platform, row.durationLabel, row.channel].filter(Boolean).join("　·　")));
+      body.append(el("div", "title", row.title), subOf(row));
       var add = el("button", "", row.added ? t().added : t().add);
       add.disabled = Boolean(row.added);
       add.onclick = function () {
@@ -290,7 +404,7 @@ export const remoteRoomPage = `<!doctype html>
           drawResults();
         });
       };
-      line.append(body, add);
+      line.append(shot, body, add);
       return line;
     }));
     drawMore();
