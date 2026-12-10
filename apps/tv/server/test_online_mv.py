@@ -1,6 +1,10 @@
 """Tests for the online MV: python3 -m unittest test_online_mv.py"""
+from __future__ import annotations
+
 import json
+import os
 import tempfile
+import time
 import threading
 import unittest
 import urllib.error
@@ -155,6 +159,113 @@ class OnlineMvTest(unittest.TestCase):
         tv.Handler.room.request({"songId": YOUTUBE})
         self.assertEqual(tv.Handler.videos.status(YOUTUBE, 5)["status"], "ready")
         self.assertEqual(self.lookups, 1)
+
+
+class KeptMvTest(unittest.TestCase):
+    """An MV that was found is saved, played from the file afterwards, and deleted when room runs out."""
+
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        root = Path(self.folder.name)
+        (root / f"A song [{YOUTUBE}].wav").write_bytes(b"RIFF")
+        Platform.closed, Platform.asked = False, []
+        self.platform, self.platform_url = serve(Platform)
+        self.lookups = 0
+
+        def look_up(page: str) -> dict | None:
+            self.lookups += 1
+            return {"url": self.platform_url + "/v", "headers": {"Referer": "https://example.test/"},
+                    "size": len(PICTURE), "height": 720}
+
+        self.look_up = look_up
+        self.library = tv.Library(root, root / "cache")
+        self.library.scan()
+        self.settings = root / "settings.json"
+        self.start(limit_mb=1)
+
+    def start(self, limit_mb: int) -> None:
+        tv.Handler.library = self.library
+        tv.Handler.videos = tv.OnlineVideos(None, self.look_up, cache_dir=self.library.cache_dir / "mv",
+                                            limit_mb=limit_mb)
+        tv.Handler.room = tv.Room(self.library, 0, prepare=False, videos=tv.Handler.videos, settings=self.settings)
+        self.server, self.url = serve(tv.Handler)
+
+    def tearDown(self) -> None:
+        for server in (self.server, self.platform):
+            server.shutdown()
+            server.server_close()
+        self.folder.cleanup()
+
+    def json(self, path: str, body: dict | None = None) -> dict:
+        request = urllib.request.Request(self.url + path)
+        if body is not None:
+            request = urllib.request.Request(self.url + path, json.dumps(body).encode(),
+                                             {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request) as answer:
+            return json.loads(answer.read())
+
+    def kept(self) -> Path:
+        return self.library.cache_dir / "mv" / f"{YOUTUBE}.mp4"
+
+    def wait_for_the_file(self) -> None:
+        deadline = time.time() + 5
+        while not self.kept().is_file() and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.kept().read_bytes(), PICTURE)
+
+    def test_a_found_mv_is_kept_and_then_played_from_the_file(self) -> None:
+        self.assertEqual(self.json(f"/api/songs/{YOUTUBE}/mv?wait=5")["status"], "ready")
+        self.wait_for_the_file()
+        self.assertEqual(self.json("/api/cache")["mv"], {"bytes": len(PICTURE), "files": 1, "limitMb": 1})
+        # The platform now turns everyone away, and the server starts again: the MV still plays, with no lookup.
+        Platform.closed = True
+        self.server.shutdown()
+        self.server.server_close()
+        self.lookups = 0
+        self.start(limit_mb=1)
+        self.assertEqual(self.json(f"/api/songs/{YOUTUBE}/mv?wait=1")["status"], "ready")
+        with urllib.request.urlopen(urllib.request.Request(self.url + f"/media/{YOUTUBE}/mv",
+                                                           headers={"Range": "bytes=50000-50009"})) as answer:
+            self.assertEqual(answer.status, 206)
+            self.assertEqual(answer.read(), PICTURE[50000:50010])
+        self.assertEqual(self.lookups, 0)
+
+    def test_nothing_is_kept_with_a_limit_of_zero_or_when_the_mv_is_larger(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.start(limit_mb=0)
+        self.assertEqual(self.json(f"/api/songs/{YOUTUBE}/mv?wait=5")["status"], "ready")
+        time.sleep(0.3)
+        self.assertFalse(self.kept().exists())
+        self.assertEqual(self.json("/api/cache")["mv"]["files"], 0)
+
+    def test_the_least_recently_played_go_first(self) -> None:
+        folder = self.library.cache_dir / "mv"
+        folder.mkdir(parents=True)
+        for age, name in enumerate(("newest", "middle", "oldest")):
+            path = folder / f"{name}.mp4"
+            path.write_bytes(b"x" * 400_000)
+            os.utime(path, (time.time() - age * 100, time.time() - age * 100))
+        self.assertEqual(tv.trim_files(tv.Handler.videos.kept_files(), 900_000, keep=folder / "oldest.mp4"), 1)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["newest.mp4", "oldest.mp4"])
+
+    def test_the_limit_is_set_and_the_cache_emptied_from_this_computer(self) -> None:
+        self.assertEqual(self.json(f"/api/songs/{YOUTUBE}/mv?wait=5")["status"], "ready")
+        self.wait_for_the_file()
+        copy = self.library.cache_dir / "abc-0123456789abcdef-h264.mp4"
+        copy.write_bytes(b"y" * 1000)
+        self.assertEqual(self.json("/api/cache")["copies"]["bytes"], 1000)
+        self.assertEqual(self.json("/api/cache", {"limitMb": 300})["mv"]["limitMb"], 300)
+        self.assertEqual(json.loads(self.settings.read_text())["mvCacheMb"], 300)
+        after = self.json("/api/cache/clear", {"what": "all"})
+        self.assertEqual((after["mv"]["files"], after["copies"]["files"]), (0, 0))
+        self.assertFalse(self.kept().exists())
+        # The song's MV is looked up again when it is next wanted.
+        self.assertEqual(self.json(f"/api/songs/{YOUTUBE}/mv?wait=5")["status"], "ready")
+        self.assertEqual(self.lookups, 2)
+        # Changing the search sources keeps the limit in the settings file.
+        self.json("/api/sources", {"sources": ["youtube"]})
+        self.assertEqual(json.loads(self.settings.read_text()), {"mvCacheMb": 300, "sources": ["youtube"]})
 
 
 if __name__ == "__main__":

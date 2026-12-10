@@ -66,6 +66,31 @@
   #sheet button { display: block; width: 100%; min-height: 50px; font-size: 16px; text-align: left; border: 0; border-top: 1px solid var(--rule); padding: 0 2px; }
   #sheet button.bad { color: var(--needle); }
   #sheet button.close { text-align: center; color: var(--dim); }
+  #sheet button.main { text-align: center; border: 0; margin-top: 12px; }
+  #sheet .tabs { display: flex; border: 1px solid var(--rule); margin: 4px 0 2px; }
+  #sheet .tabs button { flex: 1; min-height: 38px; font-size: 14px; text-align: center; color: var(--dim); border: 0; border-left: 1px solid var(--rule); }
+  #sheet .tabs button:first-child { border-left: 0; }
+  #sheet .tabs button.on { color: var(--ink); background: var(--sage); font-weight: 700; }
+  #sheet .step { display: flex; align-items: center; gap: 8px; min-height: 54px; border-top: 1px solid var(--rule); }
+  #sheet .tabs + .step { border-top: 0; }
+  #sheet .step .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #sheet .step .value { flex: none; width: 7.5em; text-align: center; font-size: 13px; color: var(--sage); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #sheet .step button { flex: none; width: 48px; min-height: 40px; padding: 0; text-align: center; font-size: 20px; line-height: 1; border: 1px solid var(--rule); }
+  #sheet .title.full { white-space: normal; }
+  #sheet .frame { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; margin: 4px 0 0; }
+  #sheet .frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #sheet a { display: flex; align-items: center; min-height: 50px; font-size: 16px; color: var(--text); text-decoration: none; border-top: 1px solid var(--rule); padding: 0 2px; }
+  /* A search result: the video's picture (press it to watch the video), two lines of title, the request key. */
+  #results .title { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+  button.shot {
+    position: relative; flex: none; width: 96px; height: 54px; min-height: 0; padding: 0; border: 0; background: var(--ink-raised); overflow: hidden;
+  }
+  button.shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  button.shot::after {
+    content: ""; position: absolute; right: 5px; bottom: 5px; border-style: solid; border-width: 5px 0 5px 8px;
+    border-color: transparent transparent transparent var(--text); filter: drop-shadow(0 0 2px rgba(0, 0, 0, .8));
+  }
+  .tag { display: inline-block; border: 1px solid var(--rule); color: var(--text); padding: 0 4px; margin-right: 6px; line-height: 1.35; }
   .tabs { display: flex; margin-top: 24px; border-bottom: 1px solid var(--rule); }
   .tabs button { flex: 1; border: 0; border-bottom: 2px solid transparent; color: var(--dim); min-height: 44px; font-size: 15px; }
   .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
@@ -79,6 +104,10 @@
   #toast.on { opacity: 1; }
   #offline { display: none; margin-top: 12px; padding: 8px 12px; font-size: 13px; color: var(--ink); background: var(--sage); }
   #artist { padding: 6px 0 10px; border-bottom: 1px solid var(--rule); }
+  #sources { display: flex; align-items: center; gap: 6px; padding-top: 10px; }
+  #sources .sub { margin-right: 4px; }
+  #sources button { min-height: 30px; padding: 0 10px; font-size: 12px; color: var(--dim); }
+  #sources button.on { color: var(--text); border-color: var(--accent); }
   #artistSongs { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
   #artistSongs button { min-height: 34px; padding: 0 10px; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   #artistSongs button.on { border-color: var(--sage); color: var(--sage); }
@@ -122,12 +151,17 @@
 </section>
 
 <section id="find" hidden>
-  <div class="note" id="studioNote" hidden>找新歌要先打开 Mac 上的 VocalFlow Studio。曲库里的歌随时能点。</div>
+  <div class="note" id="studioNote" hidden>Mac 上的 VocalFlow Studio 现在没开着。点了新歌会自动打开它，要多等一会儿；曲库里的歌随时能点。</div>
   <form id="searchForm">
     <input id="query" type="search" placeholder="歌名、歌手" maxlength="80" autocomplete="off" enterkeyhint="search">
     <button class="main" id="searchButton">搜索</button>
   </form>
-  <div class="note" id="searchRule">歌曲优先，不显示超过 10 分钟的视频。输入歌手的名字，会先列出这位歌手的歌。</div>
+  <div id="sources">
+    <span class="sub">搜索源</span>
+    <button type="button" data-source="bilibili">B 站</button>
+    <button type="button" data-source="youtube">YouTube</button>
+  </div>
+  <div class="note" id="searchRule">歌曲优先，现场、翻唱、改编版排在后面。点封面可以先看一眼。输入歌手的名字，会先列出这位歌手的歌。</div>
   <div id="artist" hidden>
     <div class="sub" id="artistLabel"></div>
     <div id="artistSongs"></div>
@@ -203,7 +237,7 @@
   function stateOf(item) {
     if (item.songId) return ["可以唱了", "ready"];
     if (item.status === "running") return ["Mac 正在做这首，大约一两分钟", ""];
-    if (item.status === "queued") return [room.studio ? "排队等 Mac 处理" : "等 Mac 上的 VocalFlow Studio 打开", ""];
+    if (item.status === "queued") return [room.studio ? "排队等 Mac 处理" : room.studioOpening ? "正在打开 Mac 上的 VocalFlow Studio" : "等 Mac 上的 VocalFlow Studio 打开", ""];
     return [item.error || "没处理成功", "bad"];
   }
 
@@ -249,6 +283,10 @@
     if (sheet) drawSheet();
     $("queueEmpty").hidden = room.queue.length > 0;
     $("studioNote").hidden = room.studio;
+    const sources = room.sources || [];
+    for (const key of document.querySelectorAll("#sources button")) key.classList.toggle("on", sources.includes(key.dataset.source));
+    $("searchRule").textContent = "歌曲优先，现场、翻唱、改编版排在后面。点封面可以先看一眼。输入歌手的名字，会先列出这位歌手的歌。" +
+      (sources.includes("youtube") ? "YouTube 的视频有时下载不了，失败了就换 B 站的版本。" : "");
     // A request the Mac has just finished is a new song in the library.
     if (room.queue.some((item) => item.songId && !songs.some((song) => song.id === item.songId))) loadSongs();
   }
@@ -264,8 +302,41 @@
 
   function closeSheet() {
     sheet = null;
+    $("sheet").replaceChildren();  // also stops a video that was being watched
     $("sheet").hidden = true;
     $("shade").hidden = true;
+  }
+
+  /** One volume or setting of the stage: its name, a key down, its value as the TV says it, a key up. */
+  function step(control) {
+    const row = el("div", "step");
+    const value = el("span", "value", control.value);
+    value.id = "value-" + control.id;
+    const key = (text, by, says) => {
+      const button = el("button", "", text);
+      button.setAttribute("aria-label", control.label + says);
+      // Not through press(): the key stays on, so it can be pressed several times in a row.
+      button.onclick = () => call("/api/control", { action: "set:" + control.id + ":" + by }).catch((error) => toast(error.message));
+      return button;
+    };
+    row.append(el("span", "name", control.label), key("−", -1, "，减"), value, key("+", 1, "，加"));
+    return row;
+  }
+
+  /** The pages of the playing song's sheet: the song itself, then the groups the TV offers. */
+  function tabs(names, chosen) {
+    const strip = el("div", "tabs");
+    for (const name of names) {
+      const button = el("button", name === chosen ? "on" : "", name || "这首歌");
+      button.onclick = () => {
+        sheet.tab = name;
+        sheet.shape = null;
+        try { localStorage.setItem("vf-tv-sheet-tab", name); } catch (error) { /* private mode */ }
+        drawSheet();
+      };
+      strip.append(button);
+    }
+    return strip;
   }
 
   /** One line of the sheet. It stays open after [stay] actions, which people press several times. */
@@ -280,7 +351,36 @@
 
   function drawSheet() {
     const rows = [];
-    if (sheet.itemId) {
+    if (sheet.preview) {
+      // Drawn once: the room changing must not start the video again.
+      if (sheet.drawn) return;
+      sheet.drawn = true;
+      const result = sheet.preview;
+      const site = result.platform === "bilibili" ? "哔哩哔哩" : "YouTube";
+      const sub = el("div", "sub");
+      if (VERSIONS[result.version]) sub.append(el("span", "tag", VERSIONS[result.version]));
+      sub.append([result.durationLabel, result.channel, site].filter(Boolean).join("　·　"));
+      rows.push(el("div", "title full", result.title), sub);
+      const address = playerOf(result);
+      if (address) {
+        const frame = el("div", "frame");
+        const player = el("iframe");
+        player.src = address;
+        player.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
+        player.allowFullscreen = true;
+        frame.append(player);
+        rows.push(frame);
+      }
+      const add = el("button", "main", result.songId ? "点这首（曲库里有）" : "点这首");
+      add.onclick = async () => {
+        if (await request(add, result.songId ? { songId: result.songId } : { input: result.url, title: result.title }, result.title)) closeSheet();
+      };
+      const open = el("a", "", "在" + site + "里打开");
+      open.href = result.url;
+      open.target = "_blank";
+      open.rel = "noopener";
+      rows.push(add, open);
+    } else if (sheet.itemId) {
       const index = room.queue.findIndex((item) => item.id === sheet.itemId);
       const item = room.queue[index];
       if (!item) return closeSheet();
@@ -298,7 +398,25 @@
       const now = room.nowPlaying;
       if (!now) return closeSheet();
       const send = (action) => () => call("/api/control", { action });
+      // The TV says which volumes and settings a phone may step; an older TV app says none.
+      const controls = now.controls || [];
+      const groups = [...new Set(controls.map((control) => control.group))];
+      const tab = groups.includes(sheet.tab) ? sheet.tab : "";
+      const mine = controls.filter((control) => control.group === tab);
+      const shape = tab + ":" + mine.map((control) => control.id).join(",");
+      if (tab && sheet.shape === shape) {
+        // Only values changed: the keys stay where they are, under the finger that is pressing them.
+        for (const control of mine) {
+          const value = document.getElementById("value-" + control.id);
+          if (value) value.textContent = control.value;
+        }
+        return;
+      }
+      sheet.shape = shape;
       rows.push(el("div", "title", now.title), el("div", "sub", "正在唱"));
+      if (groups.length) rows.push(tabs(["", ...groups], tab));
+      if (tab) rows.push(...mine.map(step));
+      else {
       if (now.intro) rows.push(choice("跳过前奏／间奏", send("intro")));
       const key = now.key || 0;
       rows.push(el("div", "sub", "调　·　" + (key ? (key > 0 ? "+" : "") + key + "（一格半个音）" : "原调")));
@@ -307,6 +425,7 @@
       if (key) rows.push(choice("回到原调", send("keyreset"), true));
       rows.push(choice("快退 10 秒", send("rewind"), true), choice("快进 10 秒", send("forward"), true));
       rows.push(choice(now.lyrics === false ? "显示歌词" : "隐藏歌词（MV 自带字幕时）", send("lyrics"), true));
+      }
     }
     rows.push(choice("关闭", async () => {}, false, "close"));
     $("sheet").replaceChildren(...rows);
@@ -315,7 +434,11 @@
   }
 
   $("shade").onclick = closeSheet;
-  $("nowMore").onclick = () => openSheet({ now: true });
+  $("nowMore").onclick = () => {
+    let tab = "";
+    try { tab = localStorage.getItem("vf-tv-sheet-tab") || ""; } catch (error) { /* private mode */ }
+    openSheet({ now: true, tab });
+  };
   $("shuffle").onclick = () => press($("shuffle"), async () => {
     show(await call("/api/room/shuffle", {}));
     toast("顺序打乱了");
@@ -379,15 +502,48 @@
     more.textContent = noMore ? "没有更多了" : "更多结果";
   }
 
+  // What a title says about the version, as the search rule reads it (song_version in the server).
+  const VERSIONS = { live: "现场", cover: "翻唱", remix: "改编", instrumental: "伴奏" };
+
+  /** The platform's own player for a result, which the phone loads from the platform itself. */
+  function playerOf(result) {
+    // The id is read from the link, so this also works with a server that sends no videoId yet.
+    const link = result.url || "";
+    const bilibili = (link.match(/BV[0-9A-Za-z]{10}/) || [])[0];
+    const youtube = (link.match(/(?:[?&]v=|youtu\.be\/)([A-Za-z0-9_-]{11})/) || [])[1];
+    if (result.platform === "bilibili" && bilibili) {
+      return "https://player.bilibili.com/player.html?isOutside=true&bvid=" + bilibili + "&p=1&danmaku=0&autoplay=0";
+    }
+    if (result.platform !== "bilibili" && youtube) {
+      return "https://www.youtube.com/embed/" + youtube + "?playsinline=1&rel=0";
+    }
+    return "";
+  }
+
   function drawResults() {
     $("results").replaceChildren(...results.map((result) => {
       const row = el("li");
+      const shot = el("button", "shot");
+      shot.setAttribute("aria-label", "看一下这个视频");
+      if (result.picture) {
+        const picture = el("img");
+        picture.loading = "lazy";
+        picture.referrerPolicy = "no-referrer";  // Bilibili's pictures refuse a page that names itself
+        picture.alt = "";
+        picture.onerror = () => picture.remove();
+        picture.src = result.picture;
+        shot.append(picture);
+      }
+      shot.onclick = () => openSheet({ preview: result });
       const body = el("div");
-      const sub = [result.songId ? "曲库里有，马上能唱" : "", result.platform === "bilibili" ? "哔哩哔哩" : "YouTube", result.channel, result.durationLabel].filter(Boolean).join("　·　");
-      body.append(el("div", "title", result.title), el("div", "sub" + (result.songId ? " ready" : ""), sub));
+      const sub = el("div", "sub" + (result.songId ? " ready" : ""));
+      if (VERSIONS[result.version]) sub.append(el("span", "tag", VERSIONS[result.version]));
+      // The length first: it is what tells a song from a concert, and the end of the line is cut off.
+      sub.append([result.songId ? "曲库里有，马上能唱" : "", result.durationLabel, result.channel, result.platform === "bilibili" ? "哔哩哔哩" : "YouTube"].filter(Boolean).join("　·　"));
+      body.append(el("div", "title", result.title), sub);
       const add = el("button", "main", "点歌");
       add.onclick = () => request(add, result.songId ? { songId: result.songId } : { input: result.url, title: result.title }, result.title);
-      row.append(body, add);
+      row.append(shot, body, add);
       return row;
     }));
     drawMore();
@@ -436,6 +592,20 @@
       note.textContent = "没搜到，换个说法试试。";
       drawResults();
     }).catch((error) => { if (seq === searchSeq) note.textContent = error.message; });
+  }
+
+  // Which sites a search asks: one setting for the room, kept by the Mac. At least one stays on.
+  for (const key of document.querySelectorAll("#sources button")) {
+    key.onclick = async () => {
+      const now = room.sources || [];
+      const site = key.dataset.source;
+      const wanted = now.includes(site) ? now.filter((other) => other !== site) : now.concat(site);
+      if (!wanted.length) { toast("至少留一个搜索源"); return; }
+      try {
+        show(await call("/api/sources", { sources: wanted }));
+        if (lastQuery && !$("find").hidden) runSearch(lastQuery, true);
+      } catch (error) { toast(error.message); }
+    };
   }
 
   $("searchForm").onsubmit = (event) => {

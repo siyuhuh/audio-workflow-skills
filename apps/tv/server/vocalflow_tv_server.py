@@ -30,11 +30,13 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -48,6 +50,35 @@ MEDIA_ID = re.compile(r"\[([A-Za-z0-9_-]{6,20})\]")
 RESCAN_AFTER = 10.0  # seconds
 STUDIO_URL = "http://127.0.0.1:5175"  # VocalFlow Studio's local web API
 COVER_RETRY = 10 * 60  # seconds before Studio is asked again for a cover it did not have
+STUDIO_APPS = (Path("/Applications/VocalFlow Studio.app"), Path.home() / "Applications" / "VocalFlow Studio.app")
+STUDIO_OPEN_EVERY = 120  # seconds before Studio is opened again when it has not come up
+# Why Studio says a song could not be made (the reasons of its errorReason.ts), as the phones say it.
+FAILURES = {
+    "rate_limited": "视频网站嫌这台 Mac 要得太多，暂时不给下载。过二十分钟再重试",
+    "auth_required": "视频网站要登录才给这个视频，这里下载不了",
+    "source_blocked": "这个视频被网站拦住了（下架、会员专享或地区限制），这里下载不了",
+    "network": "这台 Mac 连不上视频网站。看一下网络，再重试",
+    "disk_full": "这台 Mac 的硬盘满了。清出空间后再重试",
+    "canceled": "在 Mac 上被取消了",
+}
+STUDIO_BROKEN = {"runtime_incomplete", "model_missing", "separator_missing", "ffmpeg_missing", "ytdlp_missing", "hf_rate_limited"}
+QUEUE_KEPT = ("id", "title", "requestedBy", "status", "songId", "error", "input")  # what of a request is written to disk
+
+
+def failure_text(reason: str | None, link: str) -> str:
+    """What the phones say about a song Studio could not make. `reason` is None from a Studio that gives none."""
+    youtube = bool(re.search(r"youtube\.com|youtu\.be", link, re.I))
+    if reason in FAILURES:
+        text = "没处理成功：" + FAILURES[reason]
+        # A B 站 copy of the same song is the way round whatever YouTube refuses.
+        return text + "，或者换一个 B 站的版本" if youtube and reason in ("rate_limited", "auth_required", "source_blocked") else text
+    if reason in STUDIO_BROKEN:
+        return "没处理成功：Mac 上的 VocalFlow Studio 缺东西，要在 Mac 上打开它看一下"
+    if youtube:
+        # No reason, or one Studio could not name. For a YouTube video the usual one is that
+        # YouTube turned the download away, which no retry from here mends.
+        return "没处理成功。YouTube 的视频经常被拦在这台 Mac 外面，换一个 B 站的版本试试"
+    return "这首歌没处理成功，原因可以在 Mac 的 VocalFlow Studio 里看"
 REMOTE_PAGE = Path(__file__).with_name("remote.html")
 # The options Studio's own "process this request" button runs a queued song with.
 JOB_DEFAULTS = {
@@ -55,9 +86,14 @@ JOB_DEFAULTS = {
     "separate": True, "saveAudio": False, "keepPlatformSubs": False, "simplifiedChinese": True,
     "model": "small", "language": "", "subLangs": "", "browser": "", "cookies": "", "formats": ["lrc"],
 }
+# The video sites a search may ask. The room starts with Bilibili alone: from many home networks
+# YouTube turns downloads away ("Sign in to confirm you're not a bot"), and a request for one of
+# its videos then fails after the wait. The phone page can switch YouTube on.
+SEARCH_SOURCES = ("bilibili", "youtube")
+DEFAULT_SOURCES = ["bilibili"]
 MAX_DEPTH = 3
 # Search results: the same rule as Studio's (rankMediaSearchResults in
-# apps/desktop/src/renderer/lib/captureInput.ts); change both together.
+# apps/desktop/src/shared/mediaSearch.ts); change both together.
 SEARCH_MAX_SECONDS = 10 * 60
 SEARCH_MAX_PAGE = 5  # Studio stops at this page of a search
 SONG_SECONDS = (90, 7 * 60 + 30)
@@ -65,6 +101,16 @@ NOT_A_SONG = re.compile(
     r"reaction|tutorial|lesson|how to|interview|podcast|vlog|trailer|teaser|behind the scenes|full album|playlist"
     r"|compilation|non[- ]?stop|\b\d+\s*(hours?|小时|小時)|反应|反應|教学|教學|教程|解析|解说|解說|讲解|講解|乐评|樂評"
     r"|采访|採訪|访谈|訪談|预告|預告|花絮|合集|串烧|串燒|歌单|歌單|循环|循環|盘点|盤點|排行", re.I)
+# Words in a title that say the video is not the recording people know. Such a result is marked
+# and comes after the others, unless the search text asks for that version.
+VERSION_WORDS = (
+    ("live", re.compile(
+        r"(^|[^a-z])live(?![a-z])|livehouse|concert|(^|[^a-z])tour(?![a-z])|unplugged|现场|現場|演唱会|演唱會|音乐会|音樂會"
+        r"|音乐节|音樂節|巡演|巡回|巡迴|晚会|晚會|春晚|舞台|直播|颁奖|頒獎|盛典|跨年|我是歌手|好声音|好聲音", re.I)),
+    ("cover", re.compile(r"(^|[^a-z])cover(ed|s)?(?![a-z])|翻唱|翻自|弹唱|彈唱", re.I)),
+    ("remix", re.compile(r"remix|(^|[^a-z])dj(?![a-z])|混音|电音|電音|加速版|变速|變速|慢速版", re.I)),
+    ("instrumental", re.compile(r"伴奏|纯音乐|純音樂|instrumental|karaoke|off ?vocal|消音", re.I)),
+)
 CONTENT_TYPES = {
     ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac",
     ".ogg": "audio/ogg", ".opus": "audio/ogg", ".aac": "audio/aac",
@@ -383,9 +429,18 @@ class Library:
                     continue
                 if done.returncode == 0 and partial.exists() and partial.stat().st_size > 0:
                     partial.replace(target)
+                    trim_files(self.copies(), COPIES_KEEP, keep=target)
                     return target
             partial.unlink(missing_ok=True)
             return None
+
+    def copies(self) -> list[Path]:
+        """The H.264 copies kept in the cache."""
+        return list(self.cache_dir.glob("*-h264.mp4"))
+
+    def clear_copies(self) -> None:
+        for path in self.copies():
+            path.unlink(missing_ok=True)
 
     def warm_up(self) -> None:
         """Once a TV has needed one H.264 copy, make the others so later songs start at once."""
@@ -415,6 +470,75 @@ MV_REST = 1200.0         # seconds without lookups on a platform that says it ha
 MV_RETRY = 300.0         # seconds before a song that had no MV is tried again
 MV_LOOKUP = 45.0         # seconds a lookup may take
 MV_CHUNK = 8 * 1024 * 1024  # platforms slow down one long download; they serve short ranges at full speed
+MV_CACHE_MB = 300        # megabytes of online MVs kept on disk, unless the settings say otherwise; 0 keeps none
+MV_CACHE_MB_MAX = 20000
+COPIES_KEEP = 2 * 1024 ** 3  # bytes of H.264 copies kept; the least recently played go first
+
+
+def folder_use(files) -> dict:
+    """How many of `files` there are and what they weigh."""
+    total = count = 0
+    for path in files:
+        try:
+            total += path.stat().st_size
+            count += 1
+        except OSError:
+            pass
+    return {"bytes": total, "files": count}
+
+
+def trim_files(files, limit: int, keep: Path | None = None) -> int:
+    """Deletes the least recently used of `files` until they weigh `limit` or less. Returns how many went."""
+    aged = []
+    for path in files:
+        try:
+            stat = path.stat()
+            aged.append((stat.st_mtime, stat.st_size, path))
+        except OSError:
+            pass
+    total = sum(size for _, size, _ in aged)
+    gone = 0
+    for _, size, path in sorted(aged, key=lambda item: item[0]):
+        if total <= limit:
+            break
+        if keep is not None and path == keep:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        total -= size
+        gone += 1
+    return gone
+
+
+def used_now(path: Path) -> None:
+    """Marks a kept file as just played, so it is the last to be deleted."""
+    try:
+        os.utime(path)
+    except OSError:
+        pass
+
+
+def read_settings(path: Path | None) -> dict:
+    try:
+        kept = json.loads(path.read_text("utf-8")) if path else {}
+    except (OSError, ValueError):
+        kept = {}
+    return kept if isinstance(kept, dict) else {}
+
+
+def write_setting(path: Path | None, name: str, value) -> None:
+    """Changes one value in the settings file and leaves the others."""
+    if not path:
+        return
+    kept = read_settings(path)
+    kept[name] = value
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(kept), "utf-8")
+    except OSError as error:
+        log(f"settings: not saved ({error})")
 
 
 def source_url(media_id: str) -> str | None:
@@ -451,23 +575,98 @@ class OnlineVideos:
     Studio no longer saves the MV with a song; its own Room plays the picture from the platform.
     The TV gets the same picture through this server: yt-dlp finds the address of an H.264
     stream, and /media/<id>/mv passes its bytes on, so a TV that cannot reach the platform, or
-    cannot send the headers the platform asks for, still plays it. Nothing is written to disk.
-    An address lasts a few hours and is looked up again after that.
+    cannot send the headers the platform asks for, still plays it. An address lasts a few hours
+    and is looked up again after that.
+
+    With a cache folder and a limit above zero, an MV that has been found is also saved there in
+    the background, and from then on it is played from the file: no lookup, no waiting, and it
+    still plays when the platform turns this network away. The files may weigh `limit` together;
+    the least recently played are deleted first, and an MV larger than the limit is not saved.
 
     A song's entry is "pending" while it is looked up, then "ready" or "none".
     """
 
-    def __init__(self, ytdlp: list[str] | None, look_up=None) -> None:
+    def __init__(self, ytdlp: list[str] | None, look_up=None, cache_dir: Path | None = None,
+                 limit_mb: int = 0) -> None:
         self.ytdlp = ytdlp
         self.look_up = look_up or self.ask_ytdlp
         self.enabled = bool(ytdlp or look_up)
+        self.cache_dir = cache_dir
+        self.limit = self.megabytes(limit_mb) if cache_dir else 0
+        self.saving: set[str] = set()
+        self.one_save = threading.Lock()
         self.changed = threading.Condition()
         self.entries: dict[str, dict] = {}
         self.slots = threading.Semaphore(2)
         self.resting: dict[str, float] = {}  # platform host -> when lookups there may start again
 
+    @staticmethod
+    def megabytes(value) -> int:
+        try:
+            return max(0, min(MV_CACHE_MB_MAX, int(value))) << 20
+        except (TypeError, ValueError):
+            return 0
+
     def offers(self, media_id: str) -> bool:
-        return self.enabled and source_url(media_id) is not None
+        return (self.enabled or self.kept(media_id) is not None) and source_url(media_id) is not None
+
+    def kept_files(self) -> list[Path]:
+        return list(self.cache_dir.glob("*.mp4")) if self.cache_dir and self.cache_dir.is_dir() else []
+
+    def kept(self, media_id: str) -> Path | None:
+        """The saved MV of a song, when there is one."""
+        if not self.cache_dir or source_url(media_id) is None:
+            return None
+        path = self.cache_dir / f"{media_id}.mp4"
+        return path if path.is_file() else None
+
+    def use(self) -> dict:
+        return {**folder_use(self.kept_files()), "limitMb": self.limit >> 20}
+
+    def set_limit(self, megabytes) -> None:
+        self.limit = self.megabytes(megabytes) if self.cache_dir else 0
+        trim_files(self.kept_files(), self.limit)
+
+    def clear(self) -> None:
+        if not self.cache_dir or not self.cache_dir.is_dir():
+            return
+        for path in [*self.cache_dir.glob("*.mp4"), *self.cache_dir.glob("*.part")]:
+            path.unlink(missing_ok=True)
+
+    def save(self, media_id: str, entry: dict) -> None:
+        """Downloads a found MV into the cache, a short range at a time, and plays it from there afterwards."""
+        size = entry["size"]
+        target = self.cache_dir / f"{media_id}.mp4"
+        partial = target.with_suffix(".part")
+        try:
+            with self.one_save:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                position = 0
+                with open(partial, "wb") as out:
+                    while position < size:
+                        last = min(position + MV_CHUNK - 1, size - 1)
+                        with open_range(entry["url"], entry["headers"], position, last) as source:
+                            while position <= last:
+                                block = source.read(min(256 * 1024, last - position + 1))
+                                if not block:
+                                    break
+                                out.write(block)
+                                position += len(block)
+                        if position <= last:
+                            raise OSError("the platform sent fewer bytes than it promised")
+                partial.replace(target)
+        except (OSError, http.client.HTTPException) as error:
+            log(f"mv: {media_id} not kept: {error}")
+            partial.unlink(missing_ok=True)
+            return
+        finally:
+            self.saving.discard(media_id)
+        with self.changed:
+            if self.entries.get(media_id) is entry:
+                entry.update(file=target, until=float("inf"))
+        trim_files(self.kept_files(), self.limit, keep=target)
+        use = self.use()
+        log(f"mv: {media_id} kept, {size >> 20} MB; {use['bytes'] >> 20} of {use['limitMb']} MB used")
 
     def want(self, media_id: str) -> dict | None:
         """The song's entry, starting a lookup when there is none that still holds."""
@@ -476,7 +675,15 @@ class OnlineVideos:
         with self.changed:
             entry = self.entries.get(media_id)
             if entry and (entry["state"] == "pending" or time.time() < entry["until"]):
+                if "file" not in entry or entry["file"].is_file():
+                    return entry
+            saved = self.kept(media_id)
+            if saved is not None:
+                entry = self.entries[media_id] = {"state": "ready", "until": float("inf"), "file": saved,
+                                                  "size": saved.stat().st_size, "height": None}
                 return entry
+            if not self.enabled:
+                return None
             entry = self.entries[media_id] = {"state": "pending", "until": 0.0}
         threading.Thread(target=self.find, args=(media_id, entry), daemon=True).start()
         return entry
@@ -505,6 +712,9 @@ class OnlineVideos:
             self.changed.notify_all()
         log(f"mv: {media_id} " + (f"ready, {found.get('height') or '?'}p, {found['size'] >> 20} MB" if found else "none")
             + f" after {time.time() - started:.1f}s")
+        if found and self.cache_dir and 0 < found["size"] <= self.limit and media_id not in self.saving:
+            self.saving.add(media_id)
+            threading.Thread(target=self.save, args=(media_id, entry), daemon=True).start()
 
     def status(self, media_id: str, wait: float = 0.0) -> dict:
         """What the TV asks before it shows an MV. Waits up to `wait` seconds for a lookup to end."""
@@ -522,6 +732,10 @@ class OnlineVideos:
     def ready(self, media_id: str) -> dict | None:
         with self.changed:
             entry = self.entries.get(media_id)
+            if entry and "file" in entry and not entry["file"].is_file():
+                # The saved MV was deleted (the cache was emptied or trimmed): look it up again.
+                del self.entries[media_id]
+                return None
             return entry if entry and entry["state"] == "ready" else None
 
     def forget(self, media_id: str, entry: dict) -> None:
@@ -566,12 +780,269 @@ class OnlineVideos:
         return found
 
 
+# --------------------------------------------------------------------------- lyrics in the MV
+
+TEXT_TOOL_SOURCE = Path(__file__).with_name("text_lines.swift")
+TEXT_FRAMES = 14          # pictures read from an MV, spread over 12% to 92% of the song
+TEXT_RETRY = 600.0        # seconds before a song whose MV could not be read is tried again
+TEXT_TOKEN = re.compile(r"[\u3400-\u9fff]|[a-z0-9']+")
+
+
+def text_tokens(text: str) -> list[str]:
+    """One Chinese character or one Latin word a token, as the lyrics are compared elsewhere."""
+    return TEXT_TOKEN.findall(text.lower())
+
+
+def sung_line(text: list[str], lyrics: list[list[str]]) -> bool:
+    """Whether a line of text seen in the MV is one of the song's lines, or most of one."""
+    if len(text) < 2:
+        return False
+    for line in lyrics:
+        matcher = SequenceMatcher(None, text, line, autojunk=False)
+        longest = matcher.find_longest_match(0, len(text), 0, len(line)).size
+        if longest >= 2 and sum(block.size for block in matcher.get_matching_blocks()) >= 0.6 * len(text):
+            return True
+    return False
+
+
+def judge_mv_text(frames: list[list[dict]], lyrics: list[str]) -> dict:
+    """
+    Whether an MV shows the song's lyrics itself, from the text read in a few of its pictures
+    (each a list of {"text", "y"}). Where the text sits says little: a lyric video puts its lines
+    in the middle, a concert at the bottom, a karaoke video fills the screen. Two ways count:
+
+    - the text is the song's own lines: most of a line's words are in one of the lyric lines
+      (recognition gets some words wrong on both sides), in 30% of the pictures, three lines or more;
+    - or lines of some length that change from picture to picture, in half the pictures. This is
+      for songs whose own lyrics are poor, which are the ones that need the MV's most. A title, a
+      channel's mark or a credit stays the same from picture to picture and is left out.
+    """
+    sung = [tokens for tokens in (text_tokens(line) for line in lyrics) if tokens]
+    read = len(frames)
+    texts = [[str(found.get("text") or "") for found in frame] for frame in frames]
+
+    hits, seen = 0, set()
+    for frame in texts:
+        found = [text for text in frame if sung_line(text_tokens(text), sung)]
+        hits += bool(found)
+        seen.update(found)
+
+    def alike(one: list[str], other: list[str]) -> bool:
+        return SequenceMatcher(None, one, other, autojunk=False).ratio() >= 0.7
+
+    long_lines = [[tokens for tokens in map(text_tokens, frame) if len(tokens) >= 4] for frame in texts]
+    changing, kinds = 0, []
+    for frame in long_lines:
+        moving = [tokens for tokens in frame
+                  if sum(any(alike(tokens, other) for other in others) for others in long_lines) < max(2, 0.3 * read)]
+        changing += bool(moving)
+        for tokens in moving:
+            if not any(alike(tokens, kind) for kind in kinds):
+                kinds.append(tokens)
+
+    if read < TEXT_FRAMES // 2:
+        captions = None  # too little to tell
+    else:
+        by_lyrics = bool(sung) and hits >= max(3, round(0.3 * read)) and len(seen) >= 3
+        by_lines = changing >= max(4, round(0.5 * read)) and len(kinds) >= max(4, round(0.4 * changing))
+        captions = by_lyrics or by_lines
+    return {"captions": captions, "frames": read, "hits": hits, "lines": len(seen), "changing": changing}
+
+
+class MvText:
+    """
+    Whether each song's MV carries its own lyrics, so the TV and Studio can leave theirs out while
+    that MV is on screen. A few pictures of the MV are read with macOS's own text recognition
+    (text_lines.swift, built here with swiftc on first use) and compared with the song's lyrics.
+    One check a song, one at a time; the answers are kept in the cache folder.
+    """
+
+    def __init__(self, cache_dir: Path, videos: "OnlineVideos", read=None) -> None:
+        self.cache_dir = cache_dir
+        self.file = cache_dir / "mv-text.json"
+        self.videos = videos
+        self.read = read or self.read_frames
+        self.known: dict[str, dict] = {}
+        try:
+            loaded = json.loads(self.file.read_text(encoding="utf-8"))
+            self.known = {key: value for key, value in loaded.items() if isinstance(value, dict)}
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.tried: dict[str, float] = {}
+        self.busy: set[str] = set()
+        self.one = threading.Lock()
+        self.changed = threading.Condition()
+        self.tool_path: str | None = None
+        self.tool_failed = False
+
+    def captions(self, media_id: str) -> bool | None:
+        entry = self.known.get(media_id)
+        return entry.get("captions") if entry else None
+
+    def want(self, song: dict | None) -> None:
+        """Starts a check of the song's MV unless it is known, under way or tried a short while ago."""
+        if not song or not song.get("lyrics"):
+            return
+        media_id = song["id"]
+        with self.changed:
+            if media_id in self.known or media_id in self.busy or time.time() < self.tried.get(media_id, 0.0):
+                return
+            if song.get("video") is None and not self.videos.offers(media_id):
+                return
+            self.busy.add(media_id)
+        threading.Thread(target=self.check, args=(song,), daemon=True).start()
+
+    def status(self, song: dict, wait: float = 0.0) -> dict:
+        self.want(song)
+        deadline = time.time() + wait
+        with self.changed:
+            while song["id"] in self.busy and time.time() < deadline:
+                self.changed.wait(deadline - time.time())
+            entry = self.known.get(song["id"])
+            return {"captions": entry.get("captions") if entry else None, "checking": song["id"] in self.busy}
+
+    def source(self, song: dict) -> tuple[str, dict] | None:
+        """Where the pictures are read from: the song's own video, the saved MV, or the online one."""
+        if song.get("video") is not None:
+            return str(song["video"]), {}
+        media_id = song["id"]
+        kept = self.videos.kept(media_id)
+        if kept is not None:
+            return str(kept), {}
+        if self.videos.status(media_id, wait=60.0)["status"] != "ready":
+            return None
+        entry = self.videos.ready(media_id)
+        if not entry:
+            return None
+        if "file" in entry:
+            return str(entry["file"]), {}
+        return entry["url"], entry["headers"]
+
+    def check(self, song: dict) -> None:
+        media_id = song["id"]
+        result = None
+        try:
+            with self.one:
+                found = self.source(song)
+                frames = self.read(found[0], found[1], float(song.get("duration") or 0)) if found else None
+                if frames is not None:
+                    lyrics = [line["text"] for line in song["lyrics"]["lines"]]
+                    result = judge_mv_text(frames, self.plain(lyrics))
+        except Exception as error:  # a check must always end
+            log(f"mv text: {media_id}: {type(error).__name__}: {error}")
+        with self.changed:
+            self.busy.discard(media_id)
+            if result is None or result["captions"] is None:
+                self.tried[media_id] = time.time() + TEXT_RETRY
+            else:
+                self.known[media_id] = dict(result, checked=int(time.time()))
+                self.save()
+            self.changed.notify_all()
+        if result is not None:
+            log(f"mv text: {media_id} {'has' if result['captions'] else 'has no'} lyrics of its own "
+                f"({result['hits']} of {result['frames']} pictures, {result['lines']} lines)")
+
+    def save(self) -> None:
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            scratch = self.file.with_suffix(".tmp")
+            scratch.write_text(json.dumps(self.known, ensure_ascii=False, indent=1), encoding="utf-8")
+            scratch.replace(self.file)
+        except OSError as error:
+            log(f"mv text: not saved: {error}")
+
+    def tool(self) -> str | None:
+        """The text reader, built from its Swift source when it is missing or older than the source."""
+        if self.tool_path or self.tool_failed:
+            return self.tool_path
+        built = self.cache_dir / "text_lines"
+        try:
+            if not built.exists() or built.stat().st_mtime < TEXT_TOOL_SOURCE.stat().st_mtime:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                done = subprocess.run(["/usr/bin/swiftc", "-O", str(TEXT_TOOL_SOURCE), "-o", str(built)],
+                                      capture_output=True, text=True, timeout=600)
+                if done.returncode != 0:
+                    raise OSError(done.stderr.strip()[-300:] or "swiftc failed")
+            self.tool_path = str(built)
+        except (OSError, subprocess.SubprocessError) as error:
+            log(f"mv text: no text reader: {error}")
+            self.tool_failed = True
+        return self.tool_path
+
+    def plain(self, lines: list[str]) -> list[str]:
+        """The lines in Simplified characters, as the text reader gives the MV's words."""
+        tool = self.tool()
+        if not tool or not lines:
+            return lines
+        try:
+            done = subprocess.run([tool, "--plain"], input="\n".join(line.replace("\n", " ") for line in lines),
+                                  capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return lines
+        out = done.stdout.splitlines()
+        return out if len(out) == len(lines) else lines
+
+    def read_frames(self, source: str, headers: dict, duration: float) -> list[list[dict]] | None:
+        tool = self.tool()
+        if not tool or not FFMPEG or duration <= 0:
+            return None
+        sent = "".join(f"{name}: {value}\r\n" for name, value in headers.items())
+        with tempfile.TemporaryDirectory() as folder:
+            pictures = []
+            for index in range(TEXT_FRAMES):
+                at = duration * (0.12 + 0.8 * index / (TEXT_FRAMES - 1))
+                picture = f"{folder}/{index:02d}.jpg"
+                command = [FFMPEG, "-v", "error", "-nostdin", *(["-headers", sent] if sent else []),
+                           "-ss", f"{at:.1f}", "-i", source, "-frames:v", "1", "-vf", "scale=960:-2", "-y", picture]
+                try:
+                    subprocess.run(command, capture_output=True, timeout=40)
+                except subprocess.SubprocessError:
+                    continue
+                if os.path.exists(picture):
+                    pictures.append(picture)
+            if not pictures:
+                return None
+            done = subprocess.run([tool, *pictures], capture_output=True, text=True, timeout=180)
+        frames = []
+        for line in done.stdout.splitlines():
+            try:
+                frames.append([{"text": str(found["text"]), "y": float(found["y"]) + float(found["h"]) / 2}
+                               for found in json.loads(line) if found.get("confidence", 0) >= 0.3])
+            except (ValueError, TypeError, KeyError):
+                frames.append([])
+        return frames
+
+    def sweep(self, songs: list[dict]) -> None:
+        """Checks, one after another, the songs whose MV is already on this Mac; the others wait until asked for."""
+        for song in songs:
+            if song.get("lyrics") and song["id"] not in self.known and (
+                    song.get("video") is not None or self.videos.kept(song["id"]) is not None):
+                self.want(song)
+                with self.changed:
+                    while song["id"] in self.busy:
+                        self.changed.wait(5.0)
+
+
 # --------------------------------------------------------------------------- song queue
 
 QUEUE_LIMIT = 60
 TV_GONE_AFTER = 45.0   # seconds without a poll before the TV counts as away
 NOW_GONE_AFTER = 25.0  # seconds without a report before "now playing" is dropped
+MAKE_SECONDS = 90  # a new song on the Mac mini, before any has been timed here
 ACTIONS = {"toggle", "role", "restart", "next", "lyrics", "rewind", "forward", "keyup", "keydown", "keyreset", "intro"}  # what a phone may ask the TV to do
+# One step on a volume or a setting the TV offered in its report: "set:<name>:<-1 or 1>".
+SET_ACTION = re.compile(r"set:[a-z]{1,16}:(-1|1)")
+
+
+def tv_controls(rows) -> list[dict]:
+    """The volumes and settings the TV says a phone may step, as the phones get them."""
+    kept = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not re.fullmatch(r"[a-z]{1,16}", str(row.get("id") or "")):
+            continue
+        kept.append({name: str(row.get(name) or "")[:60] for name in ("id", "label", "value", "group")})
+    return kept[:24]
+
 PUBLIC_ITEM = ("id", "title", "requestedBy", "status", "songId", "error")
 
 
@@ -623,11 +1094,37 @@ def search_seconds(row: dict) -> int | None:
     return total
 
 
-def rank_search(batches: list[list[dict]]) -> list[dict]:
+def clean_sources(wanted: object) -> list[str]:
+    """The known sites in `wanted`, in SEARCH_SOURCES' order."""
+    return [site for site in SEARCH_SOURCES if isinstance(wanted, list) and site in wanted]
+
+
+def song_version(title: str) -> str | None:
+    """Which other version of a song a title names: live, cover, remix, instrumental, or None."""
+    return next((name for name, words in VERSION_WORDS if words.search(title)), None)
+
+
+def search_order(row: dict, query: str = "") -> int:
+    """
+    Where a search result belongs: what looks like one song (0), other short videos (2), unknown
+    length (4); one more when the title names another version that the search text did not ask for.
+    """
+    seconds = search_seconds(row)
+    title = str(row.get("title") or "")
+    if not seconds:
+        band = 2
+    else:
+        band = 0 if SONG_SECONDS[0] <= seconds <= SONG_SECONDS[1] and not NOT_A_SONG.search(title) else 1
+    version = song_version(title)
+    return band * 2 + (1 if version and song_version(query) != version else 0)
+
+
+def rank_search(batches: list[list[dict]], query: str = "") -> list[dict]:
     """
     One list from each platform's results: joined turn by turn, nothing over ten minutes (unless
-    there is nothing else), and what looks like one song before other short videos. Within each
-    group the platforms' own order is kept.
+    there is nothing else), and what looks like one song before other short videos. A live, cover,
+    remix or backing-only version comes after the others of its group, unless `query` asks for it.
+    Within each group the platforms' own order is kept.
     """
     merged, seen = [], set()
     for index in range(max((len(batch) for batch in batches), default=0)):
@@ -636,15 +1133,29 @@ def rank_search(batches: list[list[dict]]) -> list[dict]:
                 seen.add(batch[index]["url"])
                 merged.append(batch[index])
     short = [row for row in merged if (search_seconds(row) or 0) <= SEARCH_MAX_SECONDS]
+    return sorted(short or merged, key=lambda row: search_order(row, query))
 
-    def band(row: dict) -> int:
-        seconds = search_seconds(row)
-        if not seconds:
-            return 2
-        song = SONG_SECONDS[0] <= seconds <= SONG_SECONDS[1] and not NOT_A_SONG.search(str(row.get("title") or ""))
-        return 0 if song else 1
 
-    return sorted(short or merged, key=band)
+def search_picture(row: dict) -> str | None:
+    """
+    The address of a result's picture as a phone can load it. Studio hands Bilibili's pictures
+    out through its own loopback address, which no phone reaches; the real address is inside.
+    """
+    address = str(row.get("thumbnailUrl") or "")
+    inner = parse_qs(urlparse(address).query).get("url") if "/api/thumbnail?" in address else None
+    address = inner[0] if inner else address
+    if address.startswith("//"):
+        address = "https:" + address
+    host = urlparse(address).hostname or ""
+    if not re.match(r"https?://", address) or not host.endswith(("hdslb.com", "ytimg.com")):
+        # Studio's YouTube search gives no picture; YouTube keeps one for every video at a fixed address.
+        video = str(row.get("videoId") or "")
+        youtube = (row.get("platform") or "youtube") == "youtube" and re.fullmatch(r"[A-Za-z0-9_-]{11}", video)
+        return f"https://i.ytimg.com/vi/{video}/mqdefault.jpg" if youtube else None
+    # Bilibili sends a small copy when asked; the full picture is several hundred kilobytes.
+    if host.endswith("hdslb.com") and "@" not in address:
+        address += "@320w_180h_1c.jpg"
+    return "https://" + address.split("://", 1)[1]
 
 
 class Room:
@@ -660,9 +1171,21 @@ class Room:
     """
 
     def __init__(self, library: Library, port: int, studio: str = STUDIO_URL, prepare: bool = True,
-                 host: str | None = None, videos: OnlineVideos | None = None) -> None:
+                 host: str | None = None, videos: OnlineVideos | None = None, settings: Path | None = None,
+                 open_studio: bool = False) -> None:
+        # Where the room's few settings are kept between runs; None keeps them in memory only.
+        self.settings = settings
+        # The requests are kept beside the settings, so a restart of this server (or of the Mac)
+        # does not empty the list.
+        self.queue_file = settings.with_name("queue.json") if settings else None
+        self.queue_saved = ""
+        # Whether to open VocalFlow Studio when a new song waits and Studio is not running.
+        self.open_studio = open_studio
+        self.studio_opened_at = 0.0
+        self.sources = self.load_sources()
         self.library = library
         self.videos = videos
+        self.mv_text: MvText | None = None  # set by main(); whether a song's MV shows its own lyrics
         self.port = port
         self.host = host
         self.studio = studio.rstrip("/")
@@ -671,8 +1194,9 @@ class Room:
         # server never holds a number the new server has yet to reach.
         self.version = int(time.time())
         self.seq = int(time.time())
-        self.queue: list[dict] = []
+        self.queue: list[dict] = self.load_queue()
         self.commands: list[tuple[int, str]] = []
+        self.make_times: list[float] = []  # seconds each of the last few new songs took to make
         self.now: dict | None = None  # what the TV says it is singing
         self.now_at = 0.0
         self.tv_at = 0.0
@@ -730,18 +1254,85 @@ class Room:
     def bump(self) -> None:
         """Marks the state as changed and wakes everyone waiting. Call with `changed` held."""
         self.version += 1
+        self.save_queue()
         self.changed.notify_all()
+
+    def load_queue(self) -> list[dict]:
+        """The requests as the last run left them. One that was being made waits its turn again."""
+        try:
+            rows = json.loads(self.queue_file.read_text(encoding="utf-8")) if self.queue_file else []
+        except (OSError, ValueError):
+            rows = []
+        queue = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or not row.get("id") or row.get("status") not in ("queued", "running", "complete", "failed"):
+                continue
+            item = {key: row.get(key) for key in QUEUE_KEPT}
+            item["jobId"] = None
+            if item["status"] == "running":
+                item["status"] = "queued"
+            if item["status"] == "complete" and item["songId"] not in self.library.songs:
+                continue  # the song left the library while this server was down
+            queue.append(item)
+        self.queue_saved = json.dumps([{key: item.get(key) for key in QUEUE_KEPT} for item in queue], ensure_ascii=False)
+        if queue:
+            log(f"queue: {len(queue)} requests kept from the last run")
+        return queue[:200]
+
+    def save_queue(self) -> None:
+        """Writes the requests to disk when they differ from what is there. Call with `changed` held."""
+        if not self.queue_file:
+            return
+        text = json.dumps([{key: item.get(key) for key in QUEUE_KEPT} for item in self.queue], ensure_ascii=False)
+        if text == self.queue_saved:
+            return
+        try:
+            self.queue_file.parent.mkdir(parents=True, exist_ok=True)
+            scratch = self.queue_file.with_name(self.queue_file.name + ".tmp")
+            scratch.write_text(text, encoding="utf-8")
+            os.replace(scratch, self.queue_file)
+            self.queue_saved = text
+        except OSError as error:
+            log(f"queue: could not be saved: {error}")
+
+    def load_sources(self) -> list[str]:
+        return clean_sources(read_settings(self.settings).get("sources")) or list(DEFAULT_SOURCES)
+
+    def set_sources(self, wanted: object) -> dict:
+        """Which video sites a search asks, for every phone: at least one of SEARCH_SOURCES."""
+        sources = clean_sources(wanted)
+        if not sources:
+            raise RoomError("至少留一个搜索源")
+        with self.changed:
+            self.sources = sources
+            write_setting(self.settings, "sources", sources)
+            self.bump()
+            return self.snapshot()
 
     def snapshot(self) -> dict:
         """Call with `changed` held."""
         now = time.time()
         return {
             "version": self.version,
+            "sources": list(self.sources),
             "remoteUrl": f"http://{self.host or lan_address()}:{self.port}/",
             "studio": self.studio_ok,
+            # Studio was not running when a new song was asked for, and has just been opened.
+            "studioOpening": not self.studio_ok and now - self.studio_opened_at < STUDIO_OPEN_EVERY,
             "tv": now - self.tv_at < TV_GONE_AFTER,
+            # Seconds since the TV last asked for anything; None when it has not since this server started.
+            "tvSeen": round(now - self.tv_at) if self.tv_at else None,
             "nowPlaying": self.now if self.now and now - self.now_at < NOW_GONE_AFTER else None,
-            "queue": [{key: item.get(key) for key in PUBLIC_ITEM} for item in self.queue],
+            "queue": [
+                {
+                    **{key: item.get(key) for key in PUBLIC_ITEM},
+                    # How long the Mac has been making this one; None for a request that is not being made.
+                    "runningFor": round(now - item["startedAt"]) if item["status"] == "running" and item.get("startedAt") else None,
+                }
+                for item in self.queue
+            ],
+            # How long making a new song usually takes here: the middle of the last few, or a guess.
+            "makeSeconds": round(sorted(self.make_times)[len(self.make_times) // 2]) if self.make_times else MAKE_SECONDS,
         }
 
     def status(self) -> dict:
@@ -790,6 +1381,7 @@ class Room:
                     "lyrics": body.get("lyrics") is not False,
                     "key": max(-6, min(6, body["key"])) if type(body.get("key")) is int else 0,
                     "intro": body.get("intro") is True,
+                    "controls": tv_controls(body.get("controls")),
                     "requestedBy": started["requestedBy"] if started and started.get("songId") == song_id else "",
                 }
             if now != self.now or (stale and now):
@@ -797,7 +1389,7 @@ class Room:
                 self.bump()
 
     def control(self, action: str) -> None:
-        if action not in ACTIONS:
+        if action not in ACTIONS and not SET_ACTION.fullmatch(action):
             raise RoomError("电视不认识这个按钮")
         with self.changed:
             self.seq += 1
@@ -847,6 +1439,8 @@ class Room:
         """Looks the MV up while the request waits its turn, so the picture is there when it starts."""
         if self.videos and song and song["video"] is None:
             self.videos.want(song["id"])
+        if self.mv_text and song:
+            self.mv_text.want(song)
 
     def find(self, item_id: str) -> dict | None:
         return next((item for item in self.queue if item["id"] == item_id), None)
@@ -909,16 +1503,27 @@ class Room:
 
     def search(self, query: str, page: int = 1) -> list[dict]:
         """
-        Studio's search, with what the library already has marked. Studio asks the search sources
-        chosen in its Settings, ranks the results and gives the next ones for a later page.
+        A search through Studio, with what the library already has marked. It asks the sites
+        chosen on the phone page (`sources`), not the ones chosen in Studio's own Settings.
         """
-        try:
-            rows = self.call("/api/media-search", {"query": query, "page": page}, timeout=70)
-        except urllib.error.HTTPError as error:
-            if error.code != 404:
-                raise
-            # A Studio from before that route: ask both platforms and rank here, first page only.
-            rows = self.search_both(query) if page == 1 else []
+        sources = list(self.sources)
+        if len(sources) == 1 and page == 1:
+            # One site, first page: Studio's route for that site alone, which every Studio has
+            # and which leaves the other site unasked.
+            rows = self.search_sites(query, sources)
+        else:
+            try:
+                # A Studio that knows `sources` asks only those; an older one asks the sites of
+                # its own Settings, so what comes back is narrowed here as well.
+                rows = self.call("/api/media-search", {"query": query, "page": page, "sources": sources}, timeout=70)
+                rows = [row for row in rows or [] if isinstance(row, dict) and (row.get("platform") or "youtube") in sources]
+                # A Studio from before the versions rule has them mixed in; the order it gave is kept otherwise.
+                rows = sorted(rows, key=lambda row: search_order(row, query))
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+                # A Studio from before that route: ask the sites and rank here, first page only.
+                rows = self.search_sites(query, sources) if page == 1 else []
         songs = self.library.current()
         return [{
             "title": str(row.get("title") or ""),
@@ -926,10 +1531,13 @@ class Room:
             "channel": str(row.get("channel") or ""),
             "durationLabel": str(row.get("durationLabel") or ""),
             "platform": row.get("platform") or "youtube",
+            "videoId": str(row.get("videoId") or ""),
+            "version": song_version(str(row.get("title") or "")),
+            "picture": search_picture(row),
             "songId": row.get("videoId") if row.get("videoId") in songs else None,
         } for row in rows or [] if isinstance(row, dict) and row.get("url")]
 
-    def search_both(self, query: str) -> list[dict]:
+    def search_sites(self, query: str, sources: list[str]) -> list[dict]:
         found: dict[str, list] = {}
         errors: list[Exception] = []
 
@@ -940,14 +1548,14 @@ class Room:
             except (OSError, ValueError) as error:
                 errors.append(error)
 
-        threads = [threading.Thread(target=ask, args=(platform,), daemon=True) for platform in ("youtube", "bilibili")]
+        threads = [threading.Thread(target=ask, args=(platform,), daemon=True) for platform in sources]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
         if not found and errors:
             raise errors[0]
-        return rank_search([found.get("youtube", []), found.get("bilibili", [])])[:24]
+        return rank_search([found.get(platform, []) for platform in ("youtube", "bilibili")], query)[:24]
 
     def artist(self, query: str) -> dict | None:
         """The songs of the artist the text names, from Studio, or None: the list is an extra."""
@@ -974,6 +1582,26 @@ class Room:
                 continue
             if self.studio_ok:
                 self.prepare(item)
+            else:
+                self.wake_studio()
+
+    def wake_studio(self) -> None:
+        """A new song waits and Studio is not running: open it, as a person at the Mac would."""
+        if not self.open_studio or time.time() - self.studio_opened_at < STUDIO_OPEN_EVERY:
+            return
+        app = next((path for path in STUDIO_APPS if path.exists()), None)
+        if app is None:
+            return
+        try:
+            # -g: behind whatever is in front on the Mac.
+            subprocess.Popen(["/usr/bin/open", "-g", str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as error:
+            log(f"queue: could not open VocalFlow Studio: {error}")
+            return
+        log("queue: VocalFlow Studio was not running; opened it")
+        with self.changed:
+            self.studio_opened_at = time.time()
+            self.bump()
 
     def check_studio(self) -> None:
         try:
@@ -1009,7 +1637,7 @@ class Room:
         with self.changed:
             if self.find(item["id"]) is not item or item["status"] != "queued":
                 return
-            item.update(status="running", jobId=job_id, error=None)
+            item.update(status="running", jobId=job_id, error=None, startedAt=time.time())
             self.bump()
         log(f"queue: preparing {item['title']!r}")
         song_id, failure, busy = None, None, False
@@ -1024,7 +1652,9 @@ class Room:
                 if song_id is None:
                     failure = "处理完了，但曲库里没找到这首歌"
             else:
-                failure = "这首歌没处理成功，原因可以在 Mac 的 VocalFlow Studio 里看"
+                reason = result.get("errorReason")
+                failure = failure_text(reason if isinstance(reason, str) else None, item["input"])
+                log(f"queue: {item['title']!r}: Studio's reason: {reason}")
         except urllib.error.HTTPError as error:
             reason = error.read().decode("utf-8", "replace").strip() or str(error)
             # Studio makes one song at a time; this one waits for a song started at the Mac.
@@ -1040,6 +1670,7 @@ class Room:
             if busy:
                 item.update(status="queued", jobId=None)
             elif song_id:
+                self.make_times = [*self.make_times[-4:], time.time() - item.get("startedAt", time.time())]
                 item.update(status="complete", songId=song_id, jobId=None)
                 self.find_video(self.library.songs.get(song_id))
             else:
@@ -1062,6 +1693,9 @@ class Handler(BaseHTTPRequestHandler):
     library: Library
     room: Room
     videos: OnlineVideos
+    mv_text: "MvText | None" = None
+    #: The TV's last report of its sound devices: {"at", "text"}.
+    tv_diag: dict = {}
 
     def log_message(self, fmt: str, *args) -> None:  # one short line per request
         sys.stderr.write(f"{time.strftime('%H:%M:%S')} {self.client_address[0]} {fmt % args}\n")
@@ -1080,6 +1714,17 @@ class Handler(BaseHTTPRequestHandler):
         mapped = getattr(address, "ipv4_mapped", None)
         address = mapped or address
         return address.is_loopback or address.is_private or address.is_link_local
+
+    def from_this_computer(self) -> bool:
+        try:
+            address = ipaddress.ip_address(self.client_address[0].split("%")[0])
+        except ValueError:
+            return False
+        return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+    def cache_use(self) -> dict:
+        """What the server keeps on disk besides the library: saved MVs and H.264 copies."""
+        return {"mv": self.videos.use(), "copies": {**folder_use(self.library.copies()), "limitMb": COPIES_KEEP >> 20}}
 
     def send_json(self, value, status: int = 200) -> None:
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
@@ -1108,13 +1753,27 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "health"]:
                 self.send_json({"ok": True, "name": "VocalFlow TV server", "library": self.library.root.name,
                                 "songs": len(self.library.current())})
+            elif parts == ["api", "tv", "diag"]:
+                self.send_json(Handler.tv_diag)
+            elif parts == ["api", "cache"]:
+                self.send_json(self.cache_use())
             elif parts == ["api", "songs"]:
                 songs = self.library.public_list()
                 for song in songs:
                     song["onlineVideo"] = not song["hasVideo"] and self.videos.offers(song["id"])
+                    song["mvLyrics"] = self.mv_text.captions(song["id"]) if self.mv_text else None
                 self.send_json({"songs": songs})
+            elif len(parts) == 4 and parts[:2] == ["api", "songs"] and parts[3] == "mv-lyrics":
+                # Whether the song's MV shows its own lyrics: true, false, or null while not known.
+                song = self.library.current().get(parts[2])
+                if not song or not self.mv_text:
+                    self.send_json({"captions": None, "checking": False})
+                else:
+                    self.send_json(self.mv_text.status(song, self.patience(query)))
             elif len(parts) == 4 and parts[:2] == ["api", "songs"] and parts[3] == "mv":
                 song = self.library.current().get(parts[2])
+                if song and self.mv_text:
+                    self.mv_text.want(song)
                 if not song or song["video"] is not None:
                     self.send_json({"status": "none"})
                 else:
@@ -1229,8 +1888,32 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "api/control":
                 self.room.control(str(body.get("action") or ""))
                 self.send_json({"ok": True})
+            elif route == "api/sources":
+                self.send_json(self.room.set_sources(body.get("sources")))
+            elif route in ("api/cache", "api/cache/clear") and not self.from_this_computer():
+                # Phones on the Wi-Fi ask for songs; what this computer keeps on its disk is its own business.
+                self.send_error_json(403, "this computer only")
+            elif route == "api/cache":
+                self.videos.set_limit(body.get("limitMb"))
+                write_setting(self.room.settings, "mvCacheMb", self.videos.limit >> 20)
+                self.send_json(self.cache_use())
+            elif route == "api/cache/clear":
+                what = str(body.get("what") or "all")
+                if what in ("mv", "all"):
+                    self.videos.clear()
+                if what in ("copies", "all"):
+                    self.library.clear_copies()
+                log(f"cache: emptied ({what})")
+                self.send_json(self.cache_use())
             elif route == "api/tv/state":
                 self.room.tv_state(body)
+                self.send_json({"ok": True})
+            elif route == "api/tv/diag":
+                # The TV's list of sound devices and what its microphone is doing: kept and logged,
+                # because the TV has no other way of showing it to someone at the Mac.
+                Handler.tv_diag = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "text": str(body.get("text") or "")[:8000]}
+                for line in Handler.tv_diag["text"].splitlines():
+                    log(f"tv devices: {line}")
                 self.send_json({"ok": True})
             else:
                 self.send_error_json(404, "not found")
@@ -1271,6 +1954,7 @@ class Handler(BaseHTTPRequestHandler):
             if path is None:
                 self.send_error_json(503, "could not make an H.264 copy")
                 return
+            used_now(path)
             self.library.warm_up()
         self.send_file(path)
 
@@ -1320,6 +2004,10 @@ class Handler(BaseHTTPRequestHandler):
         entry = self.videos.ready(media_id)
         if entry is None:
             self.send_error_json(404, "no MV is ready for this song")
+            return
+        if "file" in entry:
+            used_now(entry["file"])
+            self.send_file(entry["file"])
             return
         span = byte_range(self.headers.get("Range"), entry["size"])
         source = None
@@ -1380,11 +2068,17 @@ def main() -> int:
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--cache", default=str(Path.home() / "Library" / "Caches" / "vocalflow-tv"))
     parser.add_argument("--no-bonjour", action="store_true")
+    parser.add_argument("--settings", default=str(Path.home() / "Library" / "Application Support" / "VocalFlow TV" / "settings.json"),
+                        help="where the room's settings (the search sources) are kept; empty keeps them in memory")
     parser.add_argument("--studio", default=STUDIO_URL, help="VocalFlow Studio's local web API")
     parser.add_argument("--no-prepare", action="store_true",
                         help="take requests for songs in the library only; never ask Studio to make a new one")
     parser.add_argument("--no-online-mv", action="store_true",
                         help="never play a song's MV from the platform it came from")
+    parser.add_argument("--no-open-studio", action="store_true",
+                        help="do not open VocalFlow Studio when a new song waits and Studio is not running")
+    parser.add_argument("--no-mv-lyrics", action="store_true",
+                        help="never read an MV's pictures to see whether it shows the lyrics itself")
     args = parser.parse_args()
 
     root = Path(args.library).expanduser()
@@ -1394,9 +2088,17 @@ def main() -> int:
     library = Library(root, Path(args.cache).expanduser())
     library.scan()
     Handler.library = library
-    Handler.videos = OnlineVideos(None if args.no_online_mv else find_ytdlp())
+    settings = Path(args.settings).expanduser() if args.settings else None
+    Handler.videos = OnlineVideos(None if args.no_online_mv else find_ytdlp(), cache_dir=library.cache_dir / "mv",
+                                  limit_mb=read_settings(settings).get("mvCacheMb", MV_CACHE_MB))
     Handler.room = Room(library, args.port, args.studio, prepare=not args.no_prepare,
-                        host=None if args.bind in ("0.0.0.0", "::") else args.bind, videos=Handler.videos)
+                        host=None if args.bind in ("0.0.0.0", "::") else args.bind, videos=Handler.videos,
+                        settings=settings,
+                        # Only the real Studio on this Mac: a test that names another address opens nothing.
+                        open_studio=not args.no_open_studio and args.studio.rstrip("/") == STUDIO_URL)
+    if not args.no_mv_lyrics:
+        Handler.mv_text = Handler.room.mv_text = MvText(library.cache_dir, Handler.videos)
+        threading.Thread(target=Handler.mv_text.sweep, args=(list(library.songs.values()),), daemon=True).start()
     server = Server((args.bind, args.port), Handler)
     bonjour = None if args.no_bonjour else advertise(args.port)
     print(f"VocalFlow TV server: {len(library.songs)} songs from {root}", file=sys.stderr)

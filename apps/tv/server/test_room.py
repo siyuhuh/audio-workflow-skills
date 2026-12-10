@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
 import vocalflow_tv_server as server
 
@@ -68,9 +69,36 @@ class RoomTest(unittest.TestCase):
             ]
 
         self.room.call = studio
+        self.room.set_sources(["youtube", "bilibili"])
         rows = self.room.search("song", 2)
-        self.assertEqual(asked, [("/api/media-search", {"query": "song", "page": 2})])
+        self.assertEqual(asked, [("/api/media-search", {"query": "song", "page": 2, "sources": ["bilibili", "youtube"]})])
         self.assertEqual([(row["songId"], row["platform"]) for row in rows], [("aaaaaaaaaaa", "youtube"), (None, "bilibili")])
+        # With Bilibili alone, what an older Studio adds from YouTube is left out.
+        self.room.set_sources(["bilibili"])
+        self.assertEqual([row["platform"] for row in self.room.search("song", 2)], ["bilibili"])
+
+    def test_a_room_starts_with_bilibili_alone_and_keeps_the_choice(self) -> None:
+        asked = []
+
+        def studio(path, body=None, timeout=4.0):
+            asked.append(path)
+            return [{"videoId": "BV1xx411c7mD", "title": "Song", "url": "https://www.bilibili.com/video/BV1xx411c7mD",
+                     "durationSec": 200}]
+
+        self.room.call = studio
+        self.assertEqual(self.room.status()["sources"], ["bilibili"])
+        self.assertEqual([row["platform"] for row in self.room.search("song")], ["bilibili"])
+        self.assertEqual(asked, ["/api/bilibili-search"])
+        with self.assertRaises(server.RoomError):
+            self.room.set_sources([])
+        with self.assertRaises(server.RoomError):
+            self.room.set_sources(["somewhere"])
+        # Kept in a file, the choice is there for the next run.
+        kept = Path(self.folder.name) / "settings" / "room.json"
+        self.room.settings = kept
+        self.assertEqual(self.room.set_sources(["youtube", "bilibili"])["sources"], ["bilibili", "youtube"])
+        again = server.Room(self.room.library, 8770, prepare=False, settings=kept)
+        self.assertEqual(again.sources, ["bilibili", "youtube"])
 
     def test_search_with_an_older_studio_asks_both_platforms(self) -> None:
         asked = []
@@ -82,6 +110,7 @@ class RoomTest(unittest.TestCase):
             return [{"videoId": "x", "title": "Song", "url": path, "durationSec": 200}]
 
         self.room.call = studio
+        self.room.set_sources(["youtube", "bilibili"])
         self.assertEqual(len(self.room.search("song")), 2)
         self.assertEqual(self.room.search("song", 2), [])
         self.assertEqual(sorted(set(asked)), ["/api/bilibili-search", "/api/media-search", "/api/youtube-search"])
@@ -151,6 +180,95 @@ class RoomTest(unittest.TestCase):
         self.room.find(item_id).update(status="failed", error="no")
         self.assertEqual(self.room.retry(item_id)["queue"][0]["status"], "queued")
 
+    def test_volumes_and_settings_go_to_the_phones_and_steps_come_back(self) -> None:
+        room = self.room
+        room.tv_state({"songId": "a1", "title": "x", "controls": [
+            {"id": "song", "label": "伴奏音量", "value": "原始", "group": "音量"},
+            {"id": "Bad Name", "label": "x", "value": "y", "group": "z"},
+            "nonsense",
+        ]})
+        self.assertEqual(
+            room.snapshot()["nowPlaying"]["controls"],
+            [{"id": "song", "label": "伴奏音量", "value": "原始", "group": "音量"}],
+        )
+        seq = room.tv_poll(0, -1, 0)["seq"]
+        room.control("set:song:1")
+        room.control("set:song:-1")
+        self.assertEqual(room.tv_poll(0, seq, 0)["commands"], ["set:song:1", "set:song:-1"])
+        for bad in ("set:song:5", "set:song", "set::1", "set:SONG:1", "set:song:1:extra"):
+            with self.assertRaises(server.RoomError):
+                room.control(bad)
+
+    def test_how_long_a_new_song_takes_is_told(self) -> None:
+        room = self.room
+        self.assertEqual(room.status()["makeSeconds"], server.MAKE_SECONDS)
+        room.make_times = [40.0, 200.0, 80.2]
+        self.assertEqual(room.status()["makeSeconds"], 80)
+        item_id = room.request({"input": "https://example.com/x"})["queue"][0]["id"]
+        self.assertIsNone(room.status()["queue"][0]["runningFor"])
+        room.find(item_id).update(status="running", startedAt=server.time.time() - 30)
+        self.assertIn(room.status()["queue"][0]["runningFor"], (30, 31))
+
+    def test_the_requests_outlive_a_restart(self) -> None:
+        kept = Path(self.folder.name) / "settings" / "room.json"
+        room = server.Room(self.room.library, 8770, prepare=False, settings=kept)
+        room.request({"songId": "aaaaaaaaaaa", "requestedBy": "小满"})
+        making = room.request({"input": "https://example.com/new", "title": "新歌"})["queue"][1]["id"]
+        failed = room.request({"input": "https://example.com/bad"})["queue"][2]["id"]
+        gone = room.request({"songId": "bbbbbbbbbbb"})["queue"][3]["id"]
+        with room.changed:
+            room.find(making).update(status="running", jobId="job", startedAt=1.0)
+            room.find(failed).update(status="failed", error="没处理成功")
+            room.bump()
+        # The Mac restarts; meanwhile one song has left the library.
+        del room.library.songs["bbbbbbbbbbb"]
+        again = server.Room(room.library, 8770, prepare=False, settings=kept)
+        self.assertEqual(
+            [(item["title"], item["status"], item["requestedBy"]) for item in again.queue],
+            [("Song aaaaaaaaaaa", "complete", "小满"), ("新歌", "queued", ""), ("https://example.com/bad", "failed", "")],
+        )
+        self.assertNotIn(gone, [item["id"] for item in again.queue])
+        self.assertEqual(again.queue[1]["input"], "https://example.com/new")
+        self.assertIsNone(again.queue[1]["jobId"])
+        # Taken off the list, it is off the disk as well.
+        again.remove(again.queue[0]["id"])
+        self.assertEqual(len(server.Room(room.library, 8770, prepare=False, settings=kept).queue), 2)
+        # A file that is not a list of requests is an empty list.
+        kept.with_name("queue.json").write_text("{nonsense", encoding="utf-8")
+        self.assertEqual(server.Room(room.library, 8770, prepare=False, settings=kept).queue, [])
+
+    def test_a_failure_is_said_in_words(self) -> None:
+        youtube, bilibili = "https://www.youtube.com/watch?v=abcdefghijk", "https://www.bilibili.com/video/BV1xx411c7mD"
+        self.assertIn("二十分钟", server.failure_text("rate_limited", bilibili))
+        self.assertNotIn("B 站", server.failure_text("rate_limited", bilibili))
+        self.assertIn("B 站", server.failure_text("rate_limited", youtube))
+        self.assertIn("硬盘满了", server.failure_text("disk_full", youtube))
+        self.assertNotIn("B 站", server.failure_text("disk_full", youtube))
+        self.assertIn("缺东西", server.failure_text("model_missing", bilibili))
+        # An older Studio gives no reason, and some failures have none it can name.
+        self.assertIn("YouTube", server.failure_text(None, youtube))
+        self.assertIn("YouTube", server.failure_text("unknown", youtube))
+        self.assertIn("Studio 里看", server.failure_text(None, bilibili))
+
+    def test_studio_is_opened_when_a_new_song_waits(self) -> None:
+        opened = []
+        room = self.room
+        app = Path(self.folder.name) / "VocalFlow Studio.app"
+        app.mkdir()
+        old_apps, old_popen = server.STUDIO_APPS, server.subprocess.Popen
+        server.STUDIO_APPS = (app,)
+        server.subprocess.Popen = lambda command, **kw: opened.append(command)
+        self.addCleanup(lambda: (setattr(server, "STUDIO_APPS", old_apps), setattr(server.subprocess, "Popen", old_popen)))
+        room.wake_studio()                       # not asked to: tests and stand-ins open nothing
+        self.assertEqual(opened, [])
+        room.open_studio = True
+        room.wake_studio()
+        room.wake_studio()                       # once, then it is given time to come up
+        self.assertEqual(opened, [["/usr/bin/open", "-g", str(app)]])
+        self.assertTrue(room.status()["studioOpening"])
+        room.studio_ok = True
+        self.assertFalse(room.status()["studioOpening"])
+
     def test_a_waiting_phone_hears_of_a_change(self) -> None:
         version = self.room.status()["version"]
         threading.Timer(0.2, lambda: self.room.request({"songId": "aaaaaaaaaaa"})).start()
@@ -208,7 +326,37 @@ class SearchOrder(unittest.TestCase):
             {"url": "y3", "title": "again", "durationSec": 245},
         ]
         order = [row["url"] for row in server.rank_search([youtube, bilibili])]
-        self.assertEqual(order, ["b1", "y3", "y2", "y4", "b3"])
+        self.assertEqual(order, ["y3", "b1", "y2", "y4", "b3"])
+
+    def test_other_versions_come_after_unless_asked_for(self):
+        rows = [
+            {"url": "live", "title": "陈奕迅《圣诞结》DUO演唱会 Live", "durationSec": 280},
+            {"url": "cover", "title": "圣诞结（翻唱）", "durationSec": 270},
+            {"url": "mv", "title": "陈奕迅 - 圣诞结 MV", "durationSec": 275},
+            {"url": "dj", "title": "圣诞结 DJ版", "durationSec": 200},
+            {"url": "plain", "title": "Olive 的圣诞结 Discover", "durationSec": 260},
+            {"url": "talk", "title": "圣诞结 现场 乐评", "durationSec": 300},
+        ]
+        order = [row["url"] for row in server.rank_search([rows], "陈奕迅 圣诞结")]
+        self.assertEqual(order, ["mv", "plain", "live", "cover", "dj", "talk"])
+        # Someone who types 现场 wants the concert: it keeps its place, the others still go back.
+        order = [row["url"] for row in server.rank_search([rows], "圣诞结 现场")]
+        self.assertEqual(order, ["live", "mv", "plain", "cover", "dj", "talk"])
+        self.assertEqual([server.song_version(row["title"]) for row in rows],
+                         ["live", "cover", None, "remix", None, "live"])
+
+    def test_a_picture_address_a_phone_can_load(self):
+        wrapped = "http://127.0.0.1:5175/api/thumbnail?url=" + quote("//i0.hdslb.com/bfs/archive/a.jpg", safe="")
+        self.assertEqual(server.search_picture({"thumbnailUrl": wrapped}),
+                         "https://i0.hdslb.com/bfs/archive/a.jpg@320w_180h_1c.jpg")
+        self.assertEqual(server.search_picture({"thumbnailUrl": "https://i.ytimg.com/vi/x/hq720.jpg"}),
+                         "https://i.ytimg.com/vi/x/hq720.jpg")
+        self.assertIsNone(server.search_picture({"thumbnailUrl": "http://192.168.1.1/admin.jpg"}))
+        self.assertIsNone(server.search_picture({}))
+        # A YouTube result without a picture gets the one YouTube keeps for the video; a Bilibili one gets none.
+        self.assertEqual(server.search_picture({"videoId": "jFKXaWFw8FU", "platform": "youtube"}),
+                         "https://i.ytimg.com/vi/jFKXaWFw8FU/mqdefault.jpg")
+        self.assertIsNone(server.search_picture({"videoId": "BV1Zh411k72Q", "platform": "bilibili"}))
 
     def test_long_results_are_shown_when_there_is_nothing_else(self):
         rows = [{"url": "a", "title": "演唱会", "durationSec": 5400}]
