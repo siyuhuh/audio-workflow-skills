@@ -21,8 +21,12 @@ for (const [message, reason] of [
   assert.equal(classifyError(message).reason, reason, message);
 }
 assert.equal(classifyError('HTTP Error 403').hint.actions[0].id, 'copyLog');
+// YouTube's bot check alone offers Studio's own YouTube sign-in; other sites' logins keep the cookies fields.
+assert.equal(classifyError("ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies").hint.actions[0].id, 'signInYoutube');
+assert.equal(classifyError('Login required').hint.actions[0].id, 'openAdvancedCookies');
 for (const locale of ['en', 'zh']) {
   const messages = JSON.parse(readFileSync(new URL(`../src/renderer/i18n/locales/${locale}/capture.json`, import.meta.url)));
   assert.ok(messages.error.sourceBlocked.title && messages.error.sourceBlocked.body);
+  assert.ok(messages.error.action.signInYoutube && messages.youtubeSignIn.retrying && messages.youtubeSignIn.done);
 }
 console.log('PASS: error classification and bilingual recovery messages');

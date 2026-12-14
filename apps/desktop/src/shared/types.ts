@@ -1,4 +1,5 @@
 import type { JobEvent } from "./job-events.js";
+import type { VoicePauses } from "./voicePauses.js";
 
 /** Failure payload broadcast on the `job:failed` IPC channel. */
 export type JobFailedEvent = Extract<JobEvent, { kind: "failed" }>;
@@ -106,10 +107,20 @@ export interface RecordingTake {
 
 export interface RecordingMixSettings {
   activeTakeId: string | null;
-  /** 0..2 gain applied to the recorded vocal take. */
+  /**
+   * 0..2 gain on the recorded vocal take. Since `vocalLevelDb` exists it is on top of that lift, so
+   * 1 is the take as loud against the music as a song's voice; before, it was on the take as it was.
+   */
   vocalGain: number;
   /** 0..2 gain applied to backing/original music track. */
   musicGain: number;
+  /** 0..1, the Room's reverb on the voice; absent in mixes made before it existed (no reverb). */
+  reverb?: number;
+  /**
+   * How much the take was raised (or lowered) to meet the music before `vocalGain`, measured from
+   * both files' loudness. Present on every mix made since; absent means the old, unlevelled mix.
+   */
+  vocalLevelDb?: number;
   /**
    * Signed vocal alignment correction in milliseconds.
    * Positive values advance a late vocal; negative values delay an early vocal.
@@ -155,6 +166,8 @@ export interface SaveRecordingTakeRequest {
   deviceLabel?: string | null;
   vocalGain: number;
   musicGain: number;
+  /** 0..1, the Room's reverb on the voice in the mix. */
+  reverb?: number;
   /** Signed alignment correction; positive values advance the vocal. */
   vocalOffsetMs?: number;
   preferBackingTrack: boolean;
@@ -171,6 +184,8 @@ export interface UpdateRecordingMixRequest {
   recordingPackageId: string;
   vocalGain: number;
   musicGain: number;
+  /** 0..1, the Room's reverb on the voice in the mix. */
+  reverb?: number;
   /** Signed alignment correction; positive values advance the vocal. */
   vocalOffsetMs: number;
   preferBackingTrack: boolean;
@@ -254,6 +269,122 @@ export interface StorageStatus {
   freeBytes: number | null;
 }
 
+/**
+ * Models Studio recognises lyrics with: two Whisper models, smallest and fastest first, and
+ * Qwen3-ASR, which writes the words more accurately (Apple silicon only) and takes its times from Whisper small.
+ */
+export type LyricsModelName = "small" | "medium" | "qwen3-asr";
+
+/** One recognition model as Settings shows it. */
+export interface LyricsModelStatus {
+  name: LyricsModelName;
+  /** What the model weighs on disk, in megabytes (powers of 1024). */
+  sizeMb: number;
+  /** `bundled` inside the app, `downloaded` into its cache, `null` when it is not on this computer. */
+  where: "bundled" | "downloaded" | null;
+  /** A download under way: bytes so far and the size it should reach. */
+  downloading: { received: number; total: number } | null;
+  /** Why the last download of this model stopped, when it failed. */
+  error: string | null;
+}
+
+/** The sites whose downloads can go out signed in. */
+export type AccountSite = "youtube" | "bilibili";
+
+/** One profile of the person's own Chrome (or Edge, Brave, Chromium), as its profile menu shows it. */
+export interface BrowserProfile {
+  /** `chrome`, `edge`, `brave` or `chromium`. */
+  browser: string;
+  browserName: string;
+  /** The profile's folder name (`Default`, `Profile 1`), which the browser is told to open. */
+  dir: string;
+  /** The name the person gave the profile. */
+  name: string;
+  /** The Google account the profile is signed in to in the browser, when it is. */
+  account: string | null;
+  /** The profile the browser used last (only one, in the first browser that has profiles). */
+  lastUsed: boolean;
+}
+
+export interface BrowserProfiles {
+  profiles: BrowserProfile[];
+  /**
+   * The system would not let Studio read a browser's profiles (macOS 27 guards the browsers' folders
+   * until Studio is allowed under Privacy & Security → Full Disk Access).
+   */
+  denied: boolean;
+  /** The Chromium browsers installed here, by name. */
+  browsers: string[];
+}
+
+/** The browser profile a site's downloads sign in with, and whether it holds the site's sign-in now. */
+export interface ProfileSignIn {
+  browser: string;
+  browserName: string;
+  dir: string;
+  name: string;
+  account: string | null;
+  /**
+   * `denied`: the system will not let Studio read it; `gone`: the profile or its browser is no longer
+   * here; `unreadable`: it holds the sign-in, but Studio could not read it (macOS's keychain said no
+   * to the browser's key, or nobody answered its question).
+   */
+  state: "signed-in" | "signed-out" | "denied" | "gone" | "unreadable";
+}
+
+/** Whether a site's downloads go out signed in (Settings → the site's account, the first-run setup, or the "Sign in" key of a failed song). */
+export interface SignInStatus {
+  signedIn: boolean;
+  /** A sign-in is under way (Studio's window, or a page opened in the person's browser profile). */
+  signingIn: boolean;
+  /** The account's name where the site says it (Bilibili does; YouTube's is not asked for). */
+  account?: string | null;
+  /**
+   * The person's own browser profile the site signs in with, when one was chosen; `signedIn` then
+   * follows that profile. `null` or absent: the separate sign-in, if any.
+   */
+  profile?: ProfileSignIn | null;
+}
+
+export interface YoutubeSignInStatus extends SignInStatus {
+  /**
+   * The browser the sign-in opens in (Google refuses windows inside an app, so it is the person's
+   * own Chrome, Edge, Brave or Chromium), or `null` when this computer has none of them.
+   */
+  browser?: string | null;
+}
+
+/** What the first-run setup found about this computer's way out to the sites Studio uses. */
+export interface SetupReach {
+  youtube: boolean;
+  bilibili: boolean;
+}
+
+/**
+ * A real try at what a YouTube song needs, with the account if one is signed in: `ok`, or why not
+ * (`rate_limited`, `auth_required`, `network`, `unknown` as in `errorReason.ts`).
+ */
+export interface YoutubeCheck {
+  ok: boolean;
+  reason: string | null;
+  /** The last line yt-dlp said, for the unknown case. */
+  detail: string | null;
+  signedIn: boolean;
+}
+
+/** Where recognition models come from on this computer. */
+export interface ModelHostCheck {
+  /** `huggingface`, the mirror (set in this check when Hugging Face itself does not answer), or none. */
+  host: "huggingface" | "mirror" | "custom" | "none";
+  endpoint: string | null;
+}
+
+/** The recognition models that can run on this computer and which one new songs use. */
+export interface LyricsModelsStatus {
+  chosen: LyricsModelName;
+  models: LyricsModelStatus[];
+}
+
 export interface ArtistSongs {
   artist: string;
   songs: string[];
@@ -296,7 +427,15 @@ export interface UrlMetadataPreview {
   fetchedAt: string;
 }
 
-export type RoomQueueItemStatus = "queued" | "running" | "complete" | "failed" | "canceled";
+/**
+ * The room's request list (已点). A new song is `queued`, then `running` while it is made, then `ready`;
+ * a song from the library is `ready` at once. The song being sung is `playing` and leaves the list when
+ * the next one starts. `complete` is what older Studios wrote for a made song; it is no longer a request.
+ */
+export type RoomQueueItemStatus = "queued" | "running" | "ready" | "playing" | "complete" | "failed" | "canceled";
+
+/** `requestedBy` of a song queued on Studio itself (Home), not from a phone. */
+export const STUDIO_REQUESTER = "Studio";
 
 export interface RoomQueueItem {
   id: string;
@@ -377,6 +516,24 @@ export interface UserSettings {
    * The catalogue learns the song's name; nothing else leaves the computer for this.
    */
   lyricsCatalogue: boolean;
+  /**
+   * Make backing tracks with the model that removes the lead voice only, so harmonies and backing
+   * vocals stay in (`bs_roformer_karaoke_anvuew.ckpt`, bundled). Much slower. Off by default; every
+   * new song follows it, also those asked for from a phone (Siyu, 2026-12-14: "那个带和声识别的模型
+   * 可以选择吗 设置里好像没有"). Before, a checkbox under Advanced on the Add page.
+   */
+  keepBackingVocals: boolean;
+  /**
+   * The model new songs' lyrics are recognised with; `qwen3-asr` by default (2026-12-11). A model
+   * that is not on this computer, or cannot run on it, is never fetched by a job: the job uses the
+   * bundled one, and Settings offers the download.
+   */
+  lyricsModel: LyricsModelName;
+  /**
+   * The first-run setup (YouTube, Bilibili, lyrics recognition) has been gone through or skipped:
+   * the version of the setup, 0 for never. A newer setup with something new to ask raises it.
+   */
+  setupVersion: number;
 }
 
 export interface JobProgressStage {
@@ -459,7 +616,7 @@ export interface AudioWorkflowApi {
    * `null` when resolution fails. Stream URLs expire; resolve at playback
    * time and do not persist.
    */
-  resolveStreamUrl?: (input: string) => Promise<string | null>;
+  resolveStreamUrl?: (input: string, mediaId?: string) => Promise<string | null>;
   youtubeSearch: (query: string, opts?: { appendKaraoke?: boolean }) => Promise<YoutubeSearchResult[]>;
   bilibiliSearch: (query: string, opts?: { appendKaraoke?: boolean }) => Promise<YoutubeSearchResult[]>;
   /** The search sources chosen in Settings, joined and ranked. `page` 2 and up bring the next results. */
@@ -473,16 +630,66 @@ export interface AudioWorkflowApi {
    * pictures; `null` when it cannot tell (no song server on this computer, no MV, not checked yet).
    */
   mvLyrics?: (mediaId: string) => Promise<boolean | null>;
+  /** Where the song has no singing, from its original and backing track (`shared/voicePauses.ts`); null when it cannot be measured. */
+  voicePauses?: (originalPath: string, backingPath: string) => Promise<VoicePauses | null>;
   /** What the library and the TV song server's caches weigh, and what is left on the disk. */
   storageStatus: () => Promise<StorageStatus>;
   /** How much room saved MVs may take, in megabytes; 0 keeps none. Only in the app itself. */
   setMvCacheLimit?: (megabytes: number) => Promise<StorageStatus>;
   /** Deletes the saved MVs and the H.264 copies. Only in the app itself. */
   clearTvCache?: () => Promise<StorageStatus>;
+  /** The recognition models: which are on this computer, which is chosen, downloads under way. */
+  lyricsModels?: () => Promise<LyricsModelsStatus>;
+  /** Choose the model new songs are recognised with; one not on this computer is downloaded first, then chosen. */
+  chooseLyricsModel?: (name: LyricsModelName) => Promise<LyricsModelsStatus>;
+  /** Stops a download under way; what came so far is kept for the next try. */
+  cancelLyricsModelDownload?: (name: LyricsModelName) => Promise<LyricsModelsStatus>;
+  /** Whether YouTube downloads go out signed in. Only in the app itself. */
+  youtubeSignInStatus?: () => Promise<YoutubeSignInStatus>;
+  /**
+   * Opens Google's sign-in for YouTube in the person's own browser and settles once the account is
+   * kept, the browser is quit or the sign-in is canceled. Asked again meanwhile, opens the page again.
+   */
+  signInToYoutube?: () => Promise<YoutubeSignInStatus>;
+  /** Stops a YouTube sign-in under way and closes the browser window it opened. */
+  cancelYoutubeSignIn?: () => Promise<YoutubeSignInStatus>;
+  /** Forgets the YouTube account on this computer. */
+  signOutOfYoutube?: () => Promise<YoutubeSignInStatus>;
+  /** Whether Bilibili downloads go out signed in, and as whom. Only in the app itself. */
+  bilibiliSignInStatus?: () => Promise<SignInStatus>;
+  /** Opens the Bilibili sign-in window (QR code or password) and settles when it closes. */
+  signInToBilibili?: () => Promise<SignInStatus>;
+  /** Forgets the Bilibili account on this computer. */
+  signOutOfBilibili?: () => Promise<SignInStatus>;
+  /** The person's own browser profiles, to sign in to a site with one of them. */
+  browserProfiles?: () => Promise<BrowserProfiles>;
+  /** Signs the site's downloads in with this profile of the person's browser (the separate sign-in is kept as it is). */
+  useBrowserProfile?: (site: AccountSite, browser: string, dir: string) => Promise<SignInStatus>;
+  /**
+   * Opens the site's sign-in in the chosen profile, in the person's running browser, and settles once
+   * the profile holds the sign-in, or it is canceled or 15 minutes pass. Asked again, opens the page again.
+   */
+  signInInBrowserProfile?: (site: AccountSite) => Promise<SignInStatus>;
+  cancelBrowserProfileSignIn?: (site: AccountSite) => Promise<SignInStatus>;
+  /** Reads the chosen profile again after Studio could not (macOS may ask about the browser's key again). */
+  readBrowserProfileAgain?: (site: AccountSite) => Promise<SignInStatus>;
+  /** Opens Privacy & Security → Full Disk Access in the system's settings (macOS). */
+  openFullDiskAccess?: () => Promise<void>;
+  /** First-run setup: can this computer reach YouTube and Bilibili. Only in the app itself. */
+  setupReach?: () => Promise<SetupReach>;
+  /** First-run setup: asks YouTube for one video the way a job does, signed in if possible. */
+  setupYoutubeCheck?: () => Promise<YoutubeCheck>;
+  /** First-run setup: whether models can be fetched, switching to the mirror when only it answers. */
+  setupModelHost?: () => Promise<ModelHostCheck>;
   /** Open Studio at login or stop doing so; answers the state afterwards. Only in the installed app. */
   setOpenAtLogin?: (on: boolean) => Promise<boolean | null>;
   getRoomStatus: () => Promise<RoomStatus>;
-  enqueueRoomSong: (input: string, title: string, requestedBy: string) => Promise<RoomStatus>;
+  /** `historyId` puts a song from the library on the list, ready to sing. */
+  enqueueRoomSong: (input: string, title: string, requestedBy: string, historyId?: string) => Promise<RoomStatus>;
+  moveRoomQueueItem: (itemId: string, toIndex: number) => Promise<RoomStatus>;
+  retryRoomQueueItem: (itemId: string) => Promise<RoomStatus>;
+  /** Marks a request as the song being sung (or none); the one sung before leaves the list. */
+  singRoomQueueItem: (itemId: string | null) => Promise<RoomStatus>;
   startRoomQueueItem: (itemId: string) => Promise<RoomStatus>;
   finishRoomQueueItem: (itemId: string, status: RoomQueueItemStatus, resultHistoryId?: string | null, error?: string | null) => Promise<RoomStatus>;
   removeRoomQueueItem: (itemId: string) => Promise<RoomStatus>;

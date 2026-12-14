@@ -4,7 +4,6 @@
 
 /* Radius hierarchy lives in tokens — do not force every corner to 0. */
 
-
 :root {
   --background: oklch(0.72 0.028 128);
   --foreground: oklch(0.28 0.018 135);
@@ -1155,6 +1154,87 @@ html[data-platform="darwin"] .brandStatusPill {
   box-shadow: var(--shadow-sm);
 }
 
+/* Slider (components/ui/Slider.tsx, 2026-12-12, Siyu: "slider 要自己做 加到组件库").
+   A hairline track, the set part in the text colour, a short upright bar as the handle. No pill,
+   no round knob, no browser default. Colour comes from the text around it (currentColor), so it
+   reads on the Room's ink and on Studio's paper; set --slider-fill to change only the set part. */
+.uiSlider {
+  --slider-fill: currentColor;
+  --slider-track: color-mix(in oklch, currentColor 20%, transparent);
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 48px;
+  height: 24px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.uiSliderTrack,
+.uiSliderFill {
+  position: absolute;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+}
+.uiSliderTrack {
+  right: 0;
+  left: 0;
+  background: var(--slider-track);
+}
+.uiSliderFill {
+  left: var(--slider-from);
+  width: var(--slider-span);
+  background: var(--slider-fill);
+}
+.uiSliderOrigin {
+  position: absolute;
+  top: 50%;
+  left: var(--slider-origin);
+  width: 1px;
+  height: 8px;
+  margin: -4px 0 0 -0.5px;
+  background: color-mix(in oklch, currentColor 45%, transparent);
+}
+.uiSliderThumb {
+  position: absolute;
+  top: 50%;
+  left: var(--slider-at);
+  width: 3px;
+  height: 14px;
+  margin: -7px 0 0 -1.5px;
+  border-radius: 1px;
+  background: var(--slider-fill);
+  transition:
+    height var(--motion-duration-fast) var(--motion-ease-out),
+    margin var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
+}
+.uiSlider[data-dragging="true"] .uiSliderThumb {
+  height: 20px;
+  margin-top: -10px;
+}
+.uiSlider:focus-visible .uiSliderThumb {
+  box-shadow: 0 0 0 3px color-mix(in oklch, currentColor 30%, transparent);
+}
+.uiSlider[data-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+@media (hover: hover) {
+  .uiSlider:not([data-disabled="true"]):hover .uiSliderThumb {
+    height: 20px;
+    margin-top: -10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .uiSliderThumb {
+    transition-duration: 1ms;
+  }
+}
+
 /* ── Flat industrial controls (borderless + south hover fill) ───────── */
 
 .uiKey,
@@ -2224,17 +2304,171 @@ button.uiKey.uiKeyDanger {
   font-size: var(--type-caption);
 }
 
+.libraryFindHint {
+  margin: -8px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--type-caption);
+}
+
+/* Songs already made that match the search, above what the video sites found. */
+.captureLibraryHits {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px 14px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted-foreground);
+  font-size: var(--type-caption);
+}
+
+.captureLibraryHits ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.captureLibraryHits button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--type-caption);
+  cursor: pointer;
+}
+
+.captureLibraryHits button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.captureLibraryHits button:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+.captureLibraryHits button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Home: the songs waiting their turn, under the one being made. Plain lines, no box. */
+.captureQueue {
+  display: grid;
+  gap: 4px;
+  color: var(--muted-foreground);
+  font-size: var(--type-caption);
+}
+
+.captureQueueHead {
+  font-weight: 500;
+}
+
+.captureQueue ol {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.captureQueue li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  border-top: 1px solid var(--rule);
+  color: var(--foreground);
+  font-size: var(--type-body-sm);
+}
+
+.captureQueue li span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.captureQueue li em {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: var(--type-caption);
+  font-style: normal;
+}
+
+.captureQueue li[data-state="ready"] em {
+  color: var(--primary);
+}
+
+.captureQueue li[data-state="failed"] em {
+  color: var(--destructive);
+}
+
+.captureQueue li button,
+.liveJobStop {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.captureQueue li button:hover,
+.liveJobStop:hover {
+  color: var(--foreground);
+}
+
+/* A word key on a request (sing, retry), beside the trash icon. */
+.captureQueue li .captureQueueKey {
+  width: auto;
+  padding: 0 8px;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--type-label);
+  font-weight: 600;
+}
+
+.captureQueue li button:focus-visible,
+.liveJobStop:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.liveJobStop {
+  width: 24px;
+  height: 24px;
+  margin: -4px -4px -4px 0;
+}
+
 .recordStack {
   display: grid;
   justify-items: center;
   /* Records above the eye are drawn higher than they are laid out: room for the first one. */
-  padding: 36px 0 46vh;
+  padding: 36px 0 34vh;
   transform-style: preserve-3d;
 }
 
 .stackRecord {
   --spine: #1c1f1d;
   --spine-ink: #f2f4f1;
+  /* How a record is drawn out of the pile when pointed at: towards you, a little up, and tipped so
+     its cover faces you more. The tip stays small: the far half of the record rises, and the gap
+     to the record above is only the pitch less the edge. */
+  --pull-out: calc(var(--record) * 0.34);
+  --pull-up: -10px;
+  --pull-tip: -12deg;
   position: relative;
   width: var(--record);
   height: var(--record-pitch);
@@ -2247,13 +2481,14 @@ button.uiKey.uiKeyDanger {
   position: absolute;
   inset: 0;
   transform-style: preserve-3d;
-  transition: transform 360ms var(--motion-ease-out);
+  transition: transform 520ms var(--motion-ease-out);
 }
 
-/* Pointed at, a record slides out of the pile towards you. */
+/* Pointed at, a record is drawn out of the pile, as a hand pulls an LP from a crate. */
 .stackRecord:not([data-disabled="true"]):hover .stackRecordBody,
 .stackRecord:not([data-disabled="true"]):focus-within .stackRecordBody {
-  transform: translateZ(calc(var(--record) * 0.16));
+  transform: translateY(var(--pull-up)) translateZ(var(--pull-out)) rotateX(var(--pull-tip));
+  transition-duration: 420ms;
 }
 
 .stackRecordTop,
@@ -2322,6 +2557,63 @@ button.uiKey.uiKeyDanger {
   background: linear-gradient(to top, rgb(0 0 0 / 0.7), rgb(0 0 0 / 0.34) 60%, rgb(0 0 0 / 0.2));
 }
 
+.stackRecordTop::after {
+  transition: opacity 420ms ease;
+}
+
+/* Drawn out, the record is no longer under the one above it: its cover is in the light. */
+.stackRecord:not([data-disabled="true"]):hover .stackRecordTop::after,
+.stackRecord:not([data-disabled="true"]):focus-within .stackRecordTop::after {
+  opacity: 0.18;
+}
+
+/* The gloss of a printed sleeve: a band of light across the cover that moves as the record tips. */
+.stackRecordTop::before {
+  content: "";
+  position: absolute;
+  inset: -30%;
+  z-index: 1;
+  background: linear-gradient(
+    115deg,
+    transparent 38%,
+    rgb(255 255 255 / 0.2) 47%,
+    rgb(255 255 255 / 0.06) 53%,
+    transparent 62%
+  );
+  opacity: 0;
+  transform: translateX(-24%);
+  transition:
+    transform 900ms var(--motion-ease-out),
+    opacity 420ms ease;
+  pointer-events: none;
+}
+
+.stackRecord:not([data-disabled="true"]):hover .stackRecordTop::before,
+.stackRecord:not([data-disabled="true"]):focus-within .stackRecordTop::before {
+  opacity: 1;
+  transform: translateX(18%);
+}
+
+/* The shadow a drawn record casts on the one under it: a blurred plane lying just below it. */
+.stackRecordShadow {
+  position: absolute;
+  left: 6%;
+  top: calc(50% - var(--record) / 2);
+  width: 88%;
+  height: var(--record);
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.55), transparent);
+  filter: blur(10px);
+  transform: translateY(calc(var(--record-edge) / 2 + 2px)) rotateX(90deg) translateZ(-1px);
+  opacity: 0;
+  transition: opacity 420ms ease;
+  pointer-events: none;
+}
+
+.stackRecord:not([data-disabled="true"]):hover .stackRecordShadow,
+.stackRecord:not([data-disabled="true"]):focus-within .stackRecordShadow {
+  opacity: 1;
+}
+
 .stackRecordInitials {
   position: absolute;
   left: 6%;
@@ -2358,52 +2650,22 @@ button.uiKey.uiKeyDanger {
   transition: background-color 320ms ease;
 }
 
-/* Pointed at for a moment, the record shows its whole picture: a sheet hinged on the lower edge of
-   the title, lying folded under the record, that unrolls downwards in front of the pile. It hangs
-   nearer than the fronts of the records below it, so nothing cuts through it. The pointer goes
-   through it: the records behind it can still be reached. */
-.stackRecordSheet {
-  position: absolute;
-  left: 0;
-  top: calc(50% + var(--record-edge) / 2);
-  width: var(--record);
-  aspect-ratio: 16 / 9;
+/* A chosen record's cover on its way to filling the window (lib/recordZoom.ts). */
+.recordZoom {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
   overflow: hidden;
-  background: var(--spine);
-  transform: translateZ(calc(var(--record) / 2)) rotateX(-88deg);
-  transform-origin: 50% 0;
-  backface-visibility: hidden;
-  opacity: 0;
+  background: #050605;
+  transform-origin: 0 0;
   pointer-events: none;
-  transition:
-    transform 300ms var(--motion-ease-out),
-    opacity 160ms ease;
+  will-change: transform, opacity;
 }
 
-.stackRecordSheet img {
-  position: absolute;
-  inset: 0;
+.recordZoom img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-
-/* under the title's edge the sheet is in its shadow */
-.stackRecordSheet::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(to bottom, rgb(0 0 0 / 0.42), transparent 16%);
-}
-
-.stackRecord:not([data-disabled="true"]):hover .stackRecordSheet,
-.stackRecord:not([data-disabled="true"]):focus-within .stackRecordSheet {
-  transform: translateZ(calc(var(--record) / 2)) rotateX(-7deg);
-  opacity: 1;
-  /* a pointer on its way through the pile does not open every record it crosses */
-  transition:
-    transform 460ms var(--motion-ease-out) 200ms,
-    opacity 200ms ease 200ms;
 }
 
 .stackRecordName {
@@ -2446,26 +2708,31 @@ button.uiKey.uiKeyDanger {
 .stackRecordKeys {
   display: none;
   flex: none;
-  gap: 12px;
+  gap: 2px;
+  margin-right: -6px;
 }
 
 .stackRecordKeys button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: 0;
   background: none;
   color: inherit;
-  font: inherit;
-  font-size: var(--type-micro);
-  font-weight: 600;
-  opacity: 0.72;
+  opacity: 0.6;
   cursor: pointer;
+}
+
+.stackRecordKeys button svg {
+  width: 15px;
+  height: 15px;
 }
 
 .stackRecordKeys button:hover,
 .stackRecordKeys button:focus-visible {
   opacity: 1;
-  text-decoration: underline;
-  text-underline-offset: 3px;
   outline: none;
 }
 
@@ -2490,7 +2757,7 @@ button.uiKey.uiKeyDanger {
 
 @media (prefers-reduced-motion: reduce) {
   .stackRecordBody,
-  .stackRecordSheet {
+  .stackRecordTop::before {
     transition-duration: 1ms;
   }
 }
@@ -3455,7 +3722,6 @@ button.resourceListCardMain:active {
   white-space: nowrap;
 }
 
-
 .floatingDock:hover .floatingDockTip,
 .floatingDock:focus-within .floatingDockTip {
   visibility: visible;
@@ -3647,20 +3913,6 @@ button.resourceListCardMain:active {
   filter: none;
   transition: clip-path 70ms linear;
   -webkit-clip-path: inset(0 calc(100% - var(--word-progress, 0%)) 0 0);
-}
-
-.karaokeLyricLine[data-empty="true"] .karaokeWordBase {
-  color: rgba(255, 255, 255, 0.86);
-}
-
-.karaokeLyricLine[data-empty="true"] .karaokeWordFill {
-  clip-path: inset(0 100% 0 0);
-  -webkit-clip-path: inset(0 100% 0 0);
-}
-
-.karaokeLyricLine[data-empty="true"][data-progress="line"] .karaokeLineFill {
-  clip-path: inset(0 100% 0 0);
-  -webkit-clip-path: inset(0 100% 0 0);
 }
 
 .roomLyrics[data-effect="outline"] .karaokeLyricLine {
@@ -3961,64 +4213,6 @@ button.resourceListCardMain:active {
   color: var(--color-ktv-text-muted, var(--muted-foreground));
   line-height: 1;
 }
-
-.roomVolumeFader {
-  -webkit-appearance: slider-vertical;
-  appearance: slider-vertical;
-  writing-mode: vertical-lr;
-  direction: rtl;
-  width: 18px;
-  height: 72px;
-  margin: 0;
-  padding: 0;
-  cursor: pointer;
-  accent-color: var(--color-ktv-accent, var(--primary));
-  background: transparent;
-}
-
-.roomVolumeFader:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-}
-
-.roomVolumeFader:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-  border-radius: var(--radius-pill);
-}
-
-.roomVolumeFader::-webkit-slider-runnable-track {
-  width: 4px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklch, var(--foreground) 18%, transparent);
-}
-
-.roomVolumeFader::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 12px;
-  height: 12px;
-  margin-left: -4px;
-  border-radius: 0;
-  border: none;
-  background: var(--color-ktv-accent, var(--primary));
-  box-shadow: var(--shadow-sm-token, none);
-}
-
-.roomVolumeFader::-moz-range-track {
-  width: 4px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklch, var(--foreground) 18%, transparent);
-}
-
-.roomVolumeFader::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
-  border: none;
-  border-radius: 0;
-  background: var(--color-ktv-accent, var(--primary));
-}
-
 
 @media (max-width: 1100px) {
   .roomLyrics {
@@ -4563,8 +4757,7 @@ select:focus-visible {
 
 .studioPlaybackPlay:disabled,
 .studioPlaybackVolumeToggle:disabled,
-.studioPlaybackProgress[data-disabled="true"],
-.studioPlaybackVolumeSlider:disabled {
+.studioPlaybackProgress[data-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.42;
 }
@@ -4641,29 +4834,11 @@ select:focus-visible {
 }
 
 .studioPlaybackVolumeSlider {
+  --slider-fill: var(--primary);
   width: 72px;
-  height: 2px;
-  appearance: none;
-  border-radius: 0;
-  background: color-mix(in oklch, var(--panel-dark-fg) 18%, transparent);
-  cursor: pointer;
-}
-
-.studioPlaybackVolumeSlider::-webkit-slider-thumb {
-  width: 10px;
-  height: 10px;
-  appearance: none;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--primary);
-}
-
-.studioPlaybackVolumeSlider::-moz-range-thumb {
-  width: 10px;
-  height: 10px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--primary);
+  min-width: 0;
+  flex: none;
+  color: var(--panel-dark-fg);
 }
 
 @media (max-width: 720px) {
@@ -5009,6 +5184,9 @@ select:focus-visible {
 }
 
 .roomStage {
+  /* Focus in the Room is drawn in the Room's own colour, not Studio's terracotta (an orange ring
+     showed round the volume key in Siyu's screenshot of 2026-12-12). */
+  --focus-ring: color-mix(in oklch, var(--room-panel) 70%, transparent);
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   width: 100%;
@@ -5034,6 +5212,12 @@ select:focus-visible {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transition: opacity 420ms ease;
+}
+
+/* An MV that has no picture yet stays out of sight; the stage shows over it until it has one. */
+.roomStageMedia[data-ready="false"] {
+  opacity: 0;
 }
 
 .roomStageScrim {
@@ -5067,39 +5251,37 @@ select:focus-visible {
     var(--room-ink);
 }
 
-.roomStageOrb {
-  display: grid;
-  width: clamp(120px, 15vw, 190px);
-  aspect-ratio: 1;
-  place-items: center;
-  border: 1px solid color-mix(in oklch, var(--room-panel) 32%, transparent);
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklch, var(--room-panel) 8%, transparent);
-  color: color-mix(in oklch, var(--room-panel) 76%, transparent);
-  font-family: var(--font-family-sans);
-  font-size: clamp(2.8rem, 7vw, 5.6rem);
-  font-weight: 400;
+/* The barcode tuner (components/visual/StageTuner.tsx, drawn as the TV's StageView) over the
+   song's video picture, dimmed so the ticks and the lyrics stay readable. */
+.roomStageFallback[data-tuner] {
+  display: block;
+  background: var(--room-ink);
 }
 
-.roomStageVisualizer {
-  display: flex;
-  align-items: center;
-  gap: clamp(3px, 0.45vw, 7px);
-  width: min(440px, 62vw);
-  height: 52px;
-}
-
-.roomStageVisualizer span {
-  flex: 1 1 0;
+.roomStageCover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
   height: 100%;
-  min-width: 2px;
-  background: color-mix(in oklch, var(--room-panel) 64%, transparent);
-  transform-origin: center;
-  transition: transform 120ms linear;
+  object-fit: cover;
+  opacity: 0;
+  /* Covers often carry the title and credits as text; softened, they stop competing with the
+     lyrics. The slight scale hides the blur's soft edge. */
+  filter: blur(3px) brightness(0.36) saturate(0.85);
+  transform: scale(1.03);
+  transition: opacity 420ms ease;
 }
 
-.roomStageFallback:not([data-playing="true"]) .roomStageVisualizer span {
-  transform: scaleY(0.12) !important;
+.roomStageCover[data-loaded="true"] {
+  opacity: 1;
+}
+
+.roomStageTuner {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .roomStageTopbar {
@@ -5158,7 +5340,6 @@ select:focus-visible {
 .roomToolTrigger,
 .roomToolPanelClose,
 .roomMixerRow button,
-.roomQueueItem button,
 .roomEditorNudge button {
   display: grid;
   place-items: center;
@@ -5182,8 +5363,6 @@ select:focus-visible {
 .roomToolTrigger:active:enabled,
 .roomToolPanelClose:active:enabled,
 .roomMixerRow button:active:enabled,
-.roomQueueItem button:active:enabled,
-.roomSongItem:active:enabled,
 .roomStyleGrid button:active:enabled,
 .roomStageMenu button:active:enabled,
 .roomMicMonitorButton:active:enabled,
@@ -5787,10 +5966,8 @@ select:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-.roomRecordingCalibration input[type="range"] {
+.roomRecordingCalibration .uiSlider {
   width: 100%;
-  height: 16px;
-  margin: 0;
 }
 
 .roomRecordingCalibrationActions {
@@ -5865,7 +6042,7 @@ select:focus-visible {
 
 .roomRecordingMixGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -5889,11 +6066,9 @@ select:focus-visible {
   font-weight: 500;
 }
 
-.roomRecordingMixGrid input[type="range"] {
+.roomRecordingMixGrid .uiSlider {
   grid-column: 1 / -1;
   width: 100%;
-  height: 16px;
-  margin: 0;
 }
 
 .roomRecordingReviewEditor .roomRecordingCalibration {
@@ -5939,15 +6114,19 @@ select:focus-visible {
 
 .roomMixer {
   display: grid;
-  gap: 14px;
-  padding: 14px;
+  grid-template-columns: 32px max-content minmax(110px, 1fr) 32px;
+  column-gap: 12px;
+  row-gap: 12px;
+  padding: 14px 16px 16px 10px;
 }
 
+/* Each row lines up with the panel's columns (subgrid), so a long name ("伴奏音量",
+   "Backing volume") is shown whole and every slider starts at the same place. */
 .roomMixerRow {
   display: grid;
-  grid-template-columns: 32px 70px minmax(110px, 1fr) 32px;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 9px;
 }
 
 .roomMixerRow button {
@@ -5956,21 +6135,13 @@ select:focus-visible {
 }
 
 .roomMixerRow > span {
-  overflow: hidden;
   color: color-mix(in oklch, var(--room-panel) 78%, transparent);
   font-size: var(--type-label);
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.roomMixerRow input[type="range"] {
-  width: 100%;
-  height: 18px;
-  margin: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  accent-color: var(--room-panel);
+.roomMixerRow .uiSlider {
+  color: var(--room-panel);
 }
 
 .roomMixerRow output {
@@ -6032,87 +6203,270 @@ select:focus-visible {
   color: var(--room-panel-fg);
 }
 
-.roomQueueList {
-  display: grid;
-  gap: 3px;
+/* The Room's 已点 panel: the requests, then the library. Rows of words, no boxes; keys are words. */
+.roomToolPanel[data-tool="queue"] {
+  width: min(440px, calc(100vw - 24px));
 }
 
-.roomQueueItem {
+.roomRequests {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  border-bottom: 1px solid color-mix(in oklch, var(--room-panel) 12%, transparent);
-  padding: 9px 6px;
+  gap: 18px;
+  padding: 6px 16px 18px;
 }
 
-.roomQueueItem > div:first-child {
+.roomRequestSection {
+  display: grid;
+  gap: 2px;
   min-width: 0;
 }
 
-.roomQueueItem strong,
-.roomQueueItem span {
-  display: block;
+.roomRequestNow {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 6px;
+}
+
+.roomRequestNow span,
+.roomLibraryHead > span {
+  color: color-mix(in oklch, var(--room-panel) 52%, transparent);
+  font-size: var(--type-caption);
+  font-weight: 500;
+}
+
+.roomRequestNow strong {
   overflow: hidden;
+  color: var(--room-panel);
+  font-size: var(--type-title);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.roomQueueItem strong {
-  color: var(--room-panel);
-  font-size: var(--type-label);
-  font-weight: 600;
-}
-
-.roomQueueItem span {
-  margin-top: 2px;
-  color: color-mix(in oklch, var(--room-panel) 48%, transparent);
-  font-size: var(--type-micro);
-}
-
-.roomQueueItem > div:last-child {
-  display: flex;
-  gap: 2px;
-}
-
-.roomQueueItem button {
-  width: 30px;
-  height: 30px;
-}
-
-.roomSongItem {
+.roomRequestList,
+.roomLibraryList {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.roomRequestList li,
+.roomLibraryList li {
+  display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 42px;
-  border: 0;
-  border-radius: var(--radius-md);
-  padding: 0 10px;
-  background: transparent;
-  color: color-mix(in oklch, var(--room-panel) 68%, transparent);
-  text-align: left;
-  transition: transform 140ms var(--motion-ease-out), opacity 140ms var(--motion-ease-out);
+  min-height: 44px;
+  border-top: 1px solid color-mix(in oklch, var(--room-panel) 10%, transparent);
 }
 
-.roomSongItem > span {
+.roomRequestIndex {
+  flex: none;
+  width: 20px;
+  color: color-mix(in oklch, var(--room-panel) 40%, transparent);
   font-family: var(--font-mono);
   font-size: var(--type-micro);
   font-variant-numeric: tabular-nums;
 }
 
-.roomSongItem > strong {
+.roomRequestBody {
+  display: grid;
+  flex: 1;
   min-width: 0;
+}
+
+.roomRequestBody strong,
+.roomLibraryList strong {
   overflow: hidden;
+  color: var(--room-panel);
   font-size: var(--type-label);
-  font-weight: 500;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.roomSongItem[data-active="true"] {
-  background: color-mix(in oklch, var(--room-panel) 13%, transparent);
+.roomLibraryList strong {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  color: color-mix(in oklch, var(--room-panel) 78%, transparent);
+}
+
+.roomLibraryList li[data-active="true"] strong {
   color: var(--room-panel);
+  font-weight: 600;
+}
+
+.roomRequestBody span {
+  overflow: hidden;
+  margin-top: 1px;
+  color: color-mix(in oklch, var(--room-panel) 50%, transparent);
+  font-size: var(--type-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roomRequestList li[data-state="ready"] .roomRequestBody span {
+  color: var(--ktv-accent);
+}
+
+.roomRequestList li[data-state="failed"] .roomRequestBody span {
+  color: color-mix(in oklch, #e5776b 85%, var(--room-panel));
+}
+
+.roomRequestKeys {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.roomRequestKeys button,
+.roomRequestKeys > span,
+.roomWaiting button {
+  min-height: 30px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 8px;
+  background: none;
+  color: color-mix(in oklch, var(--room-panel) 62%, transparent);
+  font: inherit;
+  font-size: var(--type-label);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.roomRequestKeys > span {
+  display: inline-flex;
+  align-items: center;
+  color: color-mix(in oklch, var(--room-panel) 36%, transparent);
+  cursor: default;
+}
+
+/* The one thing to do with a ready request (or a library song) is to sing it. */
+.roomRequestKeys button:first-child {
+  color: var(--room-panel);
+  font-weight: 600;
+}
+
+.roomRequestKeys button:hover:enabled,
+.roomWaiting button:hover {
+  background: color-mix(in oklch, var(--room-panel) 10%, transparent);
+  color: var(--room-panel);
+}
+
+.roomRequestKeys button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.roomRequestKeys button:focus-visible,
+.roomWaiting button:focus-visible,
+.roomLibraryHead input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.roomRequestEmpty {
+  margin: 0;
+  padding: 10px 0;
+  color: color-mix(in oklch, var(--room-panel) 50%, transparent);
+  font-size: var(--type-label);
+  line-height: 1.5;
+}
+
+.roomLibraryHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.roomLibraryHead input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  border-bottom: 1px solid color-mix(in oklch, var(--room-panel) 22%, transparent);
+  padding: 0 2px;
+  background: none;
+  color: var(--room-panel);
+  font: inherit;
+  font-size: var(--type-label);
+}
+
+.roomLibraryHead input::placeholder {
+  color: color-mix(in oklch, var(--room-panel) 38%, transparent);
+}
+
+/* The song ended and the next request is still being made: said in the middle of the stage. */
+.roomWaiting {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 6;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: min(520px, calc(100% - 48px));
+  transform: translate(-50%, -50%);
+  color: var(--room-panel);
+  text-align: center;
+}
+
+.roomWaiting > span {
+  color: color-mix(in oklch, var(--room-panel) 60%, transparent);
+  font-size: var(--type-label);
+}
+
+.roomWaiting strong {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: clamp(1.25rem, 2.4vw, 1.75rem);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roomWaiting button {
+  margin-top: 8px;
+}
+
+/* In the last seconds of a song, what comes next (the TV says it in the same place). */
+.roomUpNext {
+  position: absolute;
+  bottom: clamp(24px, 3vw, 34px);
+  left: clamp(24px, 3vw, 34px);
+  z-index: 6;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: min(60%, 520px);
+  margin: 0;
+  color: color-mix(in oklch, var(--room-panel) 70%, transparent);
+  font-size: var(--type-label);
+  animation: roomUpNextIn 360ms var(--motion-ease-out) both;
+}
+
+.roomUpNext strong {
+  overflow: hidden;
+  color: var(--room-panel);
+  font-size: var(--type-body);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes roomUpNextIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roomUpNext {
+    animation: none;
+  }
 }
 
 .roomMicPanel {
@@ -6241,15 +6595,9 @@ select:focus-visible {
   background: var(--color-danger);
 }
 
-.roomMicLevel input[type="range"] {
+.roomMicLevel .uiSlider {
   width: 100%;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--room-panel);
-}
-
-.roomMicLevel input[type="range"]:disabled {
-  opacity: 0.32;
+  color: var(--room-panel);
 }
 
 .roomMicOption {
@@ -6548,7 +6896,6 @@ select:focus-visible {
   .roomToolTrigger:hover:enabled,
   .roomToolPanelClose:hover:enabled,
   .roomMixerRow button:hover:enabled,
-  .roomQueueItem button:hover:enabled,
   .roomRecordingLibraryIntro button:hover:enabled,
   .roomRecordingActions button:hover:enabled,
   .roomRecordingCalibrationActions button:hover:enabled,
@@ -6560,7 +6907,6 @@ select:focus-visible {
     background: color-mix(in oklch, var(--room-panel) 88%, white);
   }
 
-  .roomSongItem:hover:enabled,
   .roomStyleGrid button:hover:enabled,
   .roomStageMenu button:hover:enabled,
   .roomMicMonitorButton:hover:enabled,
@@ -6668,7 +7014,8 @@ select:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .roomStageVisualizer span,
+  .roomStageCover,
+  .roomStageMedia,
   .roomStageExit,
   .roomTransportButton,
   .roomToolTrigger,
@@ -6678,10 +7025,8 @@ select:focus-visible {
   .roomSwitch,
   .roomSwitch > span,
   .roomMixerRow button,
-  .roomQueueItem button,
   .roomRecordingLibraryIntro button,
   .roomRecordingActions button,
-  .roomSongItem,
   .roomStyleGrid button,
   .roomStageMenu button,
   .roomEditor button {
@@ -6836,98 +7181,777 @@ select:focus-visible {
   box-shadow: inset 0 -1px 0 color-mix(in oklch, var(--panel-dark-fg) 55%, transparent);
 }
 
-/* Room: the Text Style panel as a short list. One row a setting; a switch, swatches or one strip
-   of segments instead of a grid of filled buttons. */
+/* Room: the Text Style panel (2026-12-12, Siyu: "简单一点 不要有太多按钮outline 尽量都用文字按钮").
+   One row a setting: its name, then its choices as plain words. The chosen word is full strength
+   and semibold, the others dim. No box, outline or fill around a choice. A colour is its own name
+   written in that colour. Names and choices line up in two columns (subgrid). */
 .roomStyleList {
   display: grid;
-  gap: 14px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 20px;
+  row-gap: 12px;
+  padding: 14px 16px 18px;
 }
-.roomStyleList section {
+.roomStyleList .roomStylePreview {
+  grid-column: 1 / -1;
+  padding: 0 0 4px;
+  border-radius: 0;
+  background: none;
+}
+.roomStyleRow {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+}
+.roomChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  min-width: 0;
+}
+.roomChoices button {
+  border: 0;
+  padding: 2px 0;
+  background: none;
+  color: color-mix(in oklch, var(--room-panel) 48%, transparent);
+  font-size: var(--type-label);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 140ms var(--motion-ease-out);
+}
+.roomChoices button[data-selected="true"] {
+  color: var(--room-panel);
+  font-weight: 600;
+}
+.roomChoices button:disabled {
+  opacity: 0.35;
+}
+.roomChoices button[data-color="white"] { --choice-colour: #ffffff; }
+.roomChoices button[data-color="accent"] { --choice-colour: var(--ktv-accent); }
+.roomChoices button[data-color="sage"] { --choice-colour: #a9b5a0; }
+.roomChoices button[data-color="blue"] { --choice-colour: #7fb0d6; }
+.roomChoices button[data-color="amber"] { --choice-colour: #e6be5a; }
+.roomChoices button[data-color] {
+  color: color-mix(in oklch, var(--choice-colour) 50%, transparent);
+}
+.roomChoices button[data-color][data-selected="true"] {
+  color: var(--choice-colour);
+}
+.roomChoices button:focus-visible {
+  border-radius: 2px;
+  outline: 1px solid var(--room-panel);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .roomChoices button:hover:enabled:not([data-selected="true"]) {
+    color: color-mix(in oklch, var(--room-panel) 82%, transparent);
+  }
+  .roomChoices button[data-color]:hover:enabled:not([data-selected="true"]) {
+    color: color-mix(in oklch, var(--choice-colour) 82%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .roomChoices button {
+    transition-duration: 1ms;
+  }
+}
+
+/* ── Settings (2026-12-12, Siyu: "设置页面很多padding有问题的 都要修一下") ────────────────────
+   One column of blocks split by hairlines, no cards (DESIGN.md, "No boxes around content").
+   Its own classes, kept at the end of the file on purpose: the global element rules above
+   (`button { font: inherit }`, `h2`, `input`, and the dark-mode input sweep) sit outside Tailwind's
+   layers and used to beat the panel's utilities, so its keys had no padding, its text came out
+   16px, and its fields were light blocks on the dark panel. */
+.settingsPanel {
+  display: grid;
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px 40px;
+  border-left: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-overlay);
+  color: var(--foreground);
+  font-size: var(--type-body);
+  line-height: 1.45;
+}
+
+.settingsHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 20px;
+}
+
+.settingsEyebrow {
+  margin: 0 0 4px;
+  font-size: var(--type-caption);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-faint);
+}
+
+.settingsTitle {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0;
+  color: var(--foreground);
+}
+
+.settingsClose {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin: -4px -10px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.settingsClose:hover {
+  background: color-mix(in oklch, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+}
+
+.settingsSection {
+  display: grid;
+  gap: 12px;
+  padding: 20px 0;
+  border-top: 1px solid var(--border);
+  scroll-margin-top: 16px;
+}
+
+.settingsSectionHead h3 {
+  margin: 0;
+  font-size: var(--type-title);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+
+.settingsSectionHead p {
+  margin: 4px 0 0;
+  font-size: var(--type-body-sm);
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+
+.settingsSubLabel {
+  margin: 4px 0 -4px;
+  font-size: var(--type-label);
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.settingsChoices {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.settingsChoice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--type-body);
+  font-weight: 500;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.settingsChoiceStart {
+  justify-content: flex-start;
+}
+
+.settingsChoice:hover:enabled {
+  border-color: var(--color-line-strong);
+  background: color-mix(in oklch, var(--foreground) 5%, transparent);
+}
+
+.settingsChoice[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font-weight: 600;
+}
+
+/* The one search source left is on and cannot be switched off: shown as chosen, not dimmed. */
+.settingsChoice[aria-pressed="true"]:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+/* The colour itself comes from the `[data-accent-swatch]` rules near the top of the file. */
+.settingsSwatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--foreground) 14%, transparent);
+}
+
+/* One label width for every block, so the values of the TV and Space blocks line up. */
+.settingsRows {
+  display: grid;
+  grid-template-columns: 10.5rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.settingsRows dt {
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.settingsRows dd {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  font-weight: 500;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.settingsDot {
+  flex: none;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--muted-foreground);
+}
+
+.settingsDot[data-on="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.settingsField {
   display: grid;
   gap: 6px;
 }
-.roomStyleList .roomStylePreview {
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
+
+.settingsFieldLabel {
+  font-size: var(--type-caption);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
 }
-.roomStyleRow {
+
+.settingsPanel input.settingsInput {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--foreground) 4%, transparent);
+  box-shadow: none;
+  color: var(--foreground);
+  font-size: var(--type-body);
+  font-weight: 500;
+}
+
+.settingsPanel input.settingsInput::placeholder {
+  color: var(--color-text-faint);
+}
+
+.settingsPanel input.settingsInput:hover {
+  border-color: var(--color-line-strong);
+}
+
+.settingsPanel input.settingsInput:focus-visible {
+  border-color: var(--primary);
+  box-shadow: none;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.settingsNote {
+  margin: 0;
+  font-size: var(--type-label);
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.settingsCheck {
+  display: grid;
+  gap: 4px;
+}
+
+/* Keys in Settings are words, lined up with the text above them (Siyu: "尽量都用文字按钮"). */
+.settingsActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 20px;
+}
+
+.settingsAction {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent-strong);
+  font-size: var(--type-body);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.settingsAction:is(:hover:enabled, a:hover) {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.settingsAction.settingsLink {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.settingsTag {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in oklch, var(--primary) 45%, transparent);
+  color: var(--color-accent-strong);
+  font-size: var(--type-caption);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.settingsStatusRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 24px;
+  font-weight: 500;
 }
-.roomSegments {
+
+.settingsOptions {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  border: 1px solid color-mix(in oklch, var(--room-panel) 16%, transparent);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
+  gap: 8px;
 }
-.roomSegments button {
+
+.settingsOptionItem {
+  display: grid;
+  gap: 6px;
+}
+
+.settingsOptionRow {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.settingsOption {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
   min-width: 0;
-  height: 28px;
-  border: 0;
-  border-left: 1px solid color-mix(in oklch, var(--room-panel) 16%, transparent);
-  padding: 0 4px;
-  overflow: hidden;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: color-mix(in oklch, var(--room-panel) 56%, transparent);
+  color: var(--foreground);
+  text-align: left;
+}
+
+.settingsOption:hover:enabled {
+  border-color: var(--color-line-strong);
+  background: color-mix(in oklch, var(--foreground) 5%, transparent);
+}
+
+.settingsOption[aria-checked="true"] {
+  border-color: var(--primary);
+  background: var(--color-accent-soft);
+}
+
+.settingsOptionText {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settingsOptionTitle {
+  font-size: var(--type-body);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.settingsOptionTitle code {
+  margin-left: 8px;
+  font-family: var(--font-mono);
   font-size: var(--type-caption);
   font-weight: 500;
-  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+}
+
+.settingsOptionNote {
+  font-size: var(--type-label);
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+.settingsOptionMeta {
+  padding-top: 1px;
+  font-size: var(--type-label);
+  font-weight: 500;
   white-space: nowrap;
-  transition: background-color 140ms var(--motion-ease-out), color 140ms var(--motion-ease-out);
+  color: var(--muted-foreground);
 }
-.roomSegments button:first-child {
-  border-left: 0;
+
+.settingsOption[aria-checked="true"] :is(.settingsOptionTitle, .settingsOptionMeta) {
+  color: var(--color-accent-strong);
 }
-.roomSegments button[data-selected="true"] {
-  background: color-mix(in oklch, var(--room-panel) 14%, transparent);
-  color: var(--room-panel);
+
+.settingsProgress {
+  height: 2px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.settingsProgress > span {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transition: width 500ms var(--motion-ease-out);
+}
+
+/* ── First-run setup (2026-12-13, Siyu: "作为一个商用级的东西，前面的配置一定要做好") ─────────────
+   A whole window in Studio's own paper: one column, the steps as words, one screen a step, one
+   filled key, the rest words. No cards (DESIGN.md, "Before the first song"). After the settings
+   block so the same element rules (`button { font: inherit }`, `h2`) are beaten the same way. */
+.setupGuide {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow-y: auto;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(--type-body);
+  line-height: 1.5;
+}
+
+.setupGuideHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 64px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--rule);
+}
+
+html[data-platform="darwin"] .setupGuideHead {
+  padding-left: 88px;
+  -webkit-app-region: drag;
+}
+
+html[data-platform="darwin"] .setupGuideHead button {
+  -webkit-app-region: no-drag;
+}
+
+.setupGuideBrand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--type-body-sm);
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.setupGuideHeadKeys {
+  display: flex;
+  align-items: center;
+  gap: 4px 18px;
+}
+
+.setupGuideBody {
+  display: grid;
+  align-content: start;
+  gap: 28px;
+  width: min(580px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: clamp(32px, 9vh, 96px) 0 64px;
+}
+
+.setupSteps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.setupStep {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-faint);
+  font-size: var(--type-body-sm);
+  font-weight: 500;
+  transition: color 140ms var(--motion-ease-out);
+}
+
+.setupStep[data-past="true"] {
+  color: var(--muted-foreground);
+}
+
+.setupStep[aria-current="step"] {
+  color: var(--foreground);
   font-weight: 600;
 }
-.roomSegments button:disabled {
-  opacity: 0.35;
+
+.setupStep:hover:not([aria-current="step"]) {
+  color: var(--foreground);
 }
-.roomSwatches {
+
+.setupStepIndex {
+  font-family: var(--font-mono);
+  font-size: var(--type-caption);
+}
+
+.setupStep[aria-current="step"] .setupStepIndex {
+  color: var(--color-accent-strong);
+}
+
+.setupStepBody {
+  display: grid;
+  gap: 14px;
+}
+
+.setupGuide h2.setupTitle {
+  margin: 0 0 2px;
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0;
+  color: var(--foreground);
+}
+
+.setupText {
+  margin: 0;
+  max-width: 54ch;
+  font-size: var(--type-title);
+  line-height: 1.65;
+  color: var(--foreground);
+}
+
+.setupNote {
+  margin: 0;
+  max-width: 58ch;
+  font-size: var(--type-body-sm);
+  line-height: 1.6;
+  color: var(--muted-foreground);
+}
+
+.setupOptions {
+  margin-top: 6px;
+}
+
+.setupTag {
+  margin-left: 10px;
+  font-size: var(--type-caption);
+  font-weight: 600;
+  color: var(--color-accent-strong);
+}
+
+/* What the step found, in one line: a small square says whether it is waiting, fine or not. */
+.setupState {
   display: flex;
+  align-items: baseline;
   gap: 10px;
+  margin: 4px 0 0;
+  max-width: 58ch;
+  font-size: var(--type-body);
+  font-weight: 500;
+  line-height: 1.55;
+  color: var(--foreground);
 }
-.roomSwatches button {
-  width: 16px;
-  height: 16px;
-  border: 0;
+
+.setupStateMark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--muted-foreground);
+  transform: translateY(-1px);
+}
+
+.setupState[data-tone="ok"] .setupStateMark {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.setupState[data-tone="problem"] .setupStateMark {
+  border-color: var(--destructive);
+  background: var(--destructive);
+}
+
+.setupState[data-tone="quiet"] {
+  color: var(--muted-foreground);
+}
+
+.setupActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  margin-top: 10px;
+}
+
+.setupGuide button.uiKey.setupPrimary {
+  min-height: 40px;
+  padding: 0 22px;
+  font-size: var(--type-body);
+  font-weight: 600;
+}
+
+.setupKey {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
   padding: 0;
-  background: #ffffff;
-  outline: 1px solid transparent;
+  border: 0;
+  background: none;
+  color: var(--color-accent-strong);
+  font-size: var(--type-body);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.setupKey:hover:enabled {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.setupKeyQuiet {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.setupKeyQuiet[aria-pressed="true"] {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.setupKey:focus-visible,
+.setupStep:focus-visible {
+  outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
-  transition: outline-color 140ms var(--motion-ease-out);
 }
-.roomSwatches button[data-color="accent"] { background: var(--ktv-accent); }
-.roomSwatches button[data-color="sage"] { background: #a9b5a0; }
-.roomSwatches button[data-color="blue"] { background: #7fb0d6; }
-.roomSwatches button[data-color="amber"] { background: #e6be5a; }
-.roomSwatches button[data-selected="true"] {
-  outline-color: color-mix(in oklch, var(--room-panel) 80%, transparent);
+
+.setupSummary {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  margin: 6px 0 0;
 }
-.roomSegments button:focus-visible,
-.roomSwatches button:focus-visible {
-  outline: 1px solid var(--room-panel);
-  outline-offset: -1px;
+
+.setupSummary :is(dt, dd) {
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--rule);
 }
-.roomSwatches button:focus-visible {
-  outline-offset: 3px;
+
+.setupSummary dt {
+  font-weight: 500;
+  color: var(--muted-foreground);
 }
-@media (hover: hover) {
-  .roomSegments button:hover:enabled:not([data-selected="true"]) {
-    color: var(--room-panel);
-  }
+
+.setupSummary dd {
+  font-weight: 500;
+  overflow-wrap: anywhere;
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .roomSegments button,
-  .roomSwatches button {
+  .setupStep {
     transition-duration: 1ms;
   }
+}
+
+.setupProgressRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+}
+
+/* Settings → Advanced (2026-12-14): the HuggingFace and model-folder blocks, folded; few need them. */
+.settingsAdvanced {
+  border-top: 1px solid var(--border);
+}
+
+.settingsAdvanced > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 0;
+  font-size: var(--type-title);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--foreground);
+  cursor: pointer;
+  list-style: none;
+}
+
+.settingsAdvanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settingsAdvanced > summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin: -3px 4px 0 0;
+  border-right: 1.5px solid var(--muted-foreground);
+  border-bottom: 1.5px solid var(--muted-foreground);
+  transform: rotate(45deg);
+  transition: transform 160ms ease;
+}
+
+.settingsAdvanced[open] > summary::after {
+  margin-top: 3px;
+  transform: rotate(-135deg);
+}
+
+.settingsAdvanced > summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The first-run setup's lyrics step: how backing tracks are made, under the lyrics models. */
+.setupBacking {
+  display: grid;
+  gap: 8px;
+  margin-top: 18px;
 }

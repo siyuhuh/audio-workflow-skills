@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import type { StorageStatus } from "../../shared/types";
 import type { Translator } from "../lib/types";
-import { cn } from "../lib/cn";
-import { Button } from "./ui/Button";
+import { SettingsChoices, SettingsSection } from "./SettingsSection";
 
 /** How often the section asks again while Settings is open. */
 const ASK_EVERY_MS = 5000;
@@ -17,8 +16,6 @@ interface StorageSectionProps {
   /** Absent in a browser: only the app itself changes what is kept on this computer. */
   setMvCacheLimit?: (megabytes: number) => Promise<StorageStatus>;
   clearTvCache?: () => Promise<StorageStatus>;
-  choiceClasses: string;
-  choiceSelectedClasses: string;
   t: Translator;
 }
 
@@ -32,8 +29,6 @@ export function StorageSection({
   loadStatus,
   setMvCacheLimit,
   clearTvCache,
-  choiceClasses,
-  choiceSelectedClasses,
   t
 }: StorageSectionProps) {
   const [status, setStatus] = useState<StorageStatus | null>(null);
@@ -81,22 +76,15 @@ export function StorageSection({
   const limits = limit !== null && !MV_LIMITS.includes(limit as (typeof MV_LIMITS)[number]) ? [...MV_LIMITS, limit] : MV_LIMITS;
 
   return (
-    <section className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs">
-      <div>
-        <h3 className="m-0 text-sm font-semibold text-foreground">{t("settings:storage.title")}</h3>
-        <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
-          {t("settings:storage.description")}
-        </p>
-      </div>
-
-      <dl className="m-0 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 text-sm">
-        <dt className="font-medium text-muted-foreground">{t("settings:storage.library")}</dt>
-        <dd className="m-0 font-medium text-foreground">{size(status.library.bytes)}</dd>
+    <SettingsSection title={t("settings:storage.title")}>
+      <dl className="settingsRows">
+        <dt>{t("settings:storage.library")}</dt>
+        <dd>{size(status.library.bytes)}</dd>
 
         {mvCache ? (
           <>
-            <dt className="font-medium text-muted-foreground">{t("settings:storage.mvCache")}</dt>
-            <dd className="m-0 font-medium text-foreground">
+            <dt>{t("settings:storage.mvCache")}</dt>
+            <dd>
               {limit
                 ? t("settings:storage.ofLimit", { used: size(mvCache.bytes), limit: size(limit * 1024 * 1024) })
                 : size(mvCache.bytes)}
@@ -107,8 +95,8 @@ export function StorageSection({
 
         {copies ? (
           <>
-            <dt className="font-medium text-muted-foreground">{t("settings:storage.copies")}</dt>
-            <dd className="m-0 font-medium text-foreground">
+            <dt>{t("settings:storage.copies")}</dt>
+            <dd>
               {copies.limitMb
                 ? t("settings:storage.ofLimit", { used: size(copies.bytes), limit: size(copies.limitMb * 1024 * 1024) })
                 : size(copies.bytes)}
@@ -118,50 +106,43 @@ export function StorageSection({
 
         {status.freeBytes !== null ? (
           <>
-            <dt className="font-medium text-muted-foreground">{t("settings:storage.free")}</dt>
-            <dd className="m-0 font-medium text-foreground">{size(status.freeBytes)}</dd>
+            <dt>{t("settings:storage.free")}</dt>
+            <dd>{size(status.freeBytes)}</dd>
           </>
         ) : null}
       </dl>
 
       {mvCache && setMvCacheLimit ? (
-        <div className="grid gap-2">
-          <p className="m-0 text-sm font-medium leading-normal text-muted-foreground">
-            {t("settings:storage.mvLimit")}
-          </p>
-          <div
-            role="group"
-            aria-label={t("settings:storage.mvLimit")}
-            className="grid gap-2"
-            style={{ gridTemplateColumns: `repeat(${limits.length}, minmax(0, 1fr))` }}
-          >
+        <>
+          <p className="settingsSubLabel">{t("settings:storage.mvLimit")}</p>
+          <SettingsChoices label={t("settings:storage.mvLimit")}>
             {limits.map((megabytes) => (
               <button
                 key={megabytes}
                 type="button"
+                className="settingsChoice"
                 aria-pressed={megabytes === limit}
                 disabled={busy}
-                className={cn(choiceClasses, megabytes === limit && choiceSelectedClasses)}
                 onClick={() => act(() => setMvCacheLimit(megabytes))}
               >
                 {megabytes === 0 ? t("settings:storage.mvOff") : size(megabytes * 1024 * 1024)}
               </button>
             ))}
-          </div>
-        </div>
+          </SettingsChoices>
+        </>
       ) : null}
 
       {clearTvCache && (mvCache || copies) ? (
-        <div className="flex items-center gap-3">
-          <Button disabled={busy || cached === 0} onClick={() => act(clearTvCache)}>
-            {t("settings:storage.clear", { size: size(cached) })}
-          </Button>
-          <span className="text-sm font-medium leading-normal text-muted-foreground">
-            {t("settings:storage.clearNote")}
-          </span>
+        <div className="settingsCheck">
+          <div className="settingsActions">
+            <button type="button" className="settingsAction" disabled={busy || cached === 0} onClick={() => act(clearTvCache)}>
+              {t("settings:storage.clear", { size: size(cached) })}
+            </button>
+          </div>
+          <p className="settingsNote">{t("settings:storage.clearNote")}</p>
         </div>
       ) : null}
-    </section>
+    </SettingsSection>
   );
 }
 

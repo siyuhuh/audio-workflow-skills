@@ -84,3 +84,38 @@ export async function mvLyrics(mediaId: string): Promise<boolean | null> {
   }
   return null;
 }
+
+/**
+ * Where the Room can play a song's MV through the song server on this Mac: the MV it saved
+ * (`~/Library/Caches/vocalflow-tv/mv`), or the platform's stream passed on through it. The song
+ * server looks a song up once for the TV, Studio and its lyrics check together, saves what it
+ * found within its limit, and rests a platform that turns this network away, so asking it first
+ * means one lookup a song, and none for a song it has saved. A lookup there takes 1–2 s on
+ * Bilibili and 7–12 s on YouTube, and this waits for it. `null` when there is no song server
+ * here, it does not know the song, or it found no MV.
+ */
+export async function songServerMv(mediaId: string): Promise<string | null> {
+  if (!/^[A-Za-z0-9_-]{6,20}$/.test(mediaId)) {
+    return null;
+  }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const answer = await fetch(`${SONG_SERVER}/api/songs/${mediaId}/mv?wait=20`, {
+        signal: AbortSignal.timeout(25_000)
+      });
+      if (!answer.ok) {
+        return null;
+      }
+      const body = (await answer.json()) as { status?: unknown; url?: unknown };
+      if (body.status === "ready" && typeof body.url === "string" && body.url.startsWith("/media/")) {
+        return `${SONG_SERVER}${body.url}`;
+      }
+      if (body.status !== "pending") {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}

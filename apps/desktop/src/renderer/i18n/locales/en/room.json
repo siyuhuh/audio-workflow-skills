@@ -92,7 +92,11 @@
     "muteBacking": "Mute backing",
     "unmuteBacking": "Unmute backing",
     "muteVocal": "Turn off mic monitor",
-    "enableVocal": "Turn on mic monitor"
+    "enableVocal": "Turn on mic monitor",
+    "reverb": "Reverb",
+    "reverbOn": "Turn on reverb",
+    "reverbOff": "Turn off reverb",
+    "reverbHint": "Adds a room's echo to the voice. When you already hear your voice straight from the sound card or mixer, set the vocal volume to 0 and only the reverb comes from here."
   },
   "editLyrics": "Edit lyrics",
   "noLocalTrack": "No local track",
@@ -151,6 +155,8 @@
     "deleteFailed": "This recording could not be deleted.",
     "vocalGain": "Vocal",
     "musicGain": "Music",
+    "reverb": "Reverb",
+    "reverbHint": "The same reverb as in the Room. The vocal is already levelled against the music, so 1.00× is a balanced mix.",
     "format": "Export format",
     "useBacking": "Prefer backing track",
     "alignment": "Vocal alignment",
@@ -209,7 +215,35 @@
     "white": "White",
     "accent": "Accent",
     "sage": "Sage",
-    "blue": "Lake blue",
+    "blue": "Blue",
     "amber": "Amber"
+  },
+  "requests": {
+    "title": "Requests",
+    "titleCount": "Requests ({{count}})",
+    "now": "Now singing",
+    "rule": "Plays the next one by itself",
+    "sing": "Sing",
+    "top": "Top",
+    "retry": "Retry",
+    "remove": "Remove",
+    "add": "Request",
+    "inList": "Requested",
+    "singing": "Singing",
+    "library": "Library",
+    "find": "Find in the library",
+    "noMatch": "Not in the library",
+    "empty": "Nothing requested yet. Pick a song from the library below, or search for a new one on Home.",
+    "state": {
+      "ready": "Ready",
+      "making": "Being prepared",
+      "makingPercent": "Being prepared, {{percent}}%",
+      "waiting": "Waiting to be prepared",
+      "failed": "Could not be made"
+    },
+    "waitingLabel": "The next song is still being prepared",
+    "waitingHint": "It starts when ready",
+    "skipWaiting": "Play the library's next song first",
+    "upNext": "Next"
   }
 }

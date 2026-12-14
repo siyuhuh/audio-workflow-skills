@@ -131,7 +131,10 @@ function ToastItem({ notification, reduceMotion, onDismiss, dismissLabel }: Toas
           </div>
         ) : null}
         {actions && actions.length > 0 ? (
-          <div className="mt-1 flex flex-wrap gap-2">
+          // Buttons take their size from here: the global `button { font: inherit }` is outside
+          // Tailwind's layers and beats the Button's own text size. The negative margin lines the
+          // first key's word up with the text above it.
+          <div className="-ml-3 mt-1 flex flex-wrap gap-1 text-xs">
             {actions.map((action) => (
               <Button
                 key={action.id}

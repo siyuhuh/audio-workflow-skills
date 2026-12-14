@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { TvLinkStatus } from "../../shared/types";
 import type { Translator } from "../lib/types";
-import { cn } from "../lib/cn";
+import { SettingsSection } from "./SettingsSection";
 import { Checkbox } from "./ui/Checkbox";
 
 /** How often the section asks again while Settings is open. The TV itself asks the Mac every 25 s. */
@@ -74,47 +74,38 @@ export function TvLinkSection({ open, loadStatus, setOpenAtLogin, t }: TvLinkSec
         : null;
 
   return (
-    <section className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs">
-      <div>
-        <h3 className="m-0 text-sm font-semibold text-foreground">
-          {t(status.installed ? "settings:tv.title" : "settings:tv.loginTitle")}
-        </h3>
-        {status.installed ? (
-          <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
-            {t("settings:tv.description")}
-          </p>
-        ) : null}
-      </div>
-
+    <SettingsSection
+      title={t(status.installed ? "settings:tv.title" : "settings:tv.loginTitle")}
+    >
       {status.installed ? (
-        <dl className="m-0 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 text-sm" aria-live="polite">
-          <dt className="font-medium text-muted-foreground">{t("settings:tv.server")}</dt>
-          <dd className="m-0 flex items-baseline gap-2 font-medium text-foreground">
+        <dl className="settingsRows" aria-live="polite">
+          <dt>{t("settings:tv.server")}</dt>
+          <dd>
             <Dot on={status.server} />
             {status.server
               ? t(status.startsByItself ? "settings:tv.serverOnAuto" : "settings:tv.serverOn")
               : t("settings:tv.serverOff")}
           </dd>
 
-          <dt className="font-medium text-muted-foreground">{t("settings:tv.tv")}</dt>
-          <dd className="m-0 flex items-baseline gap-2 font-medium text-foreground">
+          <dt>{t("settings:tv.tv")}</dt>
+          <dd>
             <Dot on={status.server && status.tv} />
             {tvText}
           </dd>
 
           {status.remoteUrl ? (
             <>
-              <dt className="font-medium text-muted-foreground">{t("settings:tv.phone")}</dt>
-              <dd className="m-0 select-text break-all font-medium text-foreground">{status.remoteUrl}</dd>
+              <dt>{t("settings:tv.phone")}</dt>
+              <dd className="select-text">{status.remoteUrl}</dd>
             </>
           ) : null}
         </dl>
       ) : null}
 
-      {hint ? <p className="m-0 text-sm font-medium leading-normal text-muted-foreground">{hint}</p> : null}
+      {hint ? <p className="settingsNote">{hint}</p> : null}
 
       {canOpenAtLogin ? (
-        <div className="grid gap-1">
+        <div className="settingsCheck">
           <Checkbox
             label={t("settings:tv.login")}
             checked={status.openAtLogin === true}
@@ -124,21 +115,16 @@ export function TvLinkSection({ open, loadStatus, setOpenAtLogin, t }: TvLinkSec
               });
             }}
           />
-          <p className="m-0 text-sm font-medium leading-normal text-muted-foreground">
-            {t("settings:tv.loginDescription")}
-          </p>
+          <p className="settingsNote">{t("settings:tv.loginDescription")}</p>
         </div>
       ) : null}
-    </section>
+    </SettingsSection>
   );
 }
 
 function Dot({ on }: { on: boolean }) {
   return (
-    <span
-      aria-hidden="true"
-      className={cn("inline-block size-2 shrink-0 self-center", on ? "bg-primary" : "border border-line-strong")}
-    />
+    <span aria-hidden="true" className="settingsDot" data-on={on} />
   );
 }
 

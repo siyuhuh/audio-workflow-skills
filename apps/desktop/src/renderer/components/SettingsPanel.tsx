@@ -8,17 +8,24 @@ import type {
   StorageStatus,
   ThemeMode,
   TvLinkStatus,
-  UvrDetectionResult
+  UvrDetectionResult,
+  LyricsModelName,
+  LyricsModelsStatus,
+  AccountSite,
+  BrowserProfiles,
+  SignInStatus,
+  YoutubeSignInStatus
 } from "../../shared/types";
 import { HOME_LOOKS, MEDIA_SEARCH_SOURCES } from "../../shared/types";
 import { motionDuration, motionEase } from "../lib/motion";
 import type { Translator } from "../lib/types";
-import { cn } from "../lib/cn";
-import { Button } from "./ui/Button";
-import { Eyebrow } from "./ui/Eyebrow";
-import { LanguageSwitcher } from "./LanguageSwitcher";
+import { SUPPORTED_LOCALES } from "../i18n";
+import { Icon } from "./ui/Icon";
+import { SettingsChoices, SettingsSection } from "./SettingsSection";
 import { TvLinkSection } from "./TvLinkSection";
 import { StorageSection } from "./StorageSection";
+import { LyricsModelSection } from "./LyricsModelSection";
+import { YoutubeAccountSection } from "./YoutubeAccountSection";
 
 const THEME_MODES: readonly ThemeMode[] = ["system", "light", "dark"] as const;
 const ACCENT_COLORS: readonly AccentColor[] = ["sage", "slate", "ink", "clay"] as const;
@@ -57,10 +64,32 @@ interface SettingsPanelProps {
   loadStorage: () => Promise<StorageStatus>;
   setMvCacheLimit?: (megabytes: number) => Promise<StorageStatus>;
   clearTvCache?: () => Promise<StorageStatus>;
+  loadLyricsModels?: () => Promise<LyricsModelsStatus>;
+  chooseLyricsModel?: (name: LyricsModelName) => Promise<LyricsModelsStatus>;
+  cancelLyricsModelDownload?: (name: LyricsModelName) => Promise<LyricsModelsStatus>;
+  loadYoutubeSignIn?: () => Promise<YoutubeSignInStatus>;
+  signInToYoutube?: () => Promise<YoutubeSignInStatus>;
+  signOutOfYoutube?: () => Promise<YoutubeSignInStatus>;
+  cancelYoutubeSignIn?: () => Promise<YoutubeSignInStatus>;
+  loadBilibiliSignIn?: () => Promise<SignInStatus>;
+  signInToBilibili?: () => Promise<SignInStatus>;
+  signOutOfBilibili?: () => Promise<SignInStatus>;
+  /** Signing a site in with a profile of the person's own browser. */
+  browserProfiles?: () => Promise<BrowserProfiles>;
+  useBrowserProfile?: (site: AccountSite, browser: string, dir: string) => Promise<SignInStatus>;
+  signInInBrowserProfile?: (site: AccountSite) => Promise<SignInStatus>;
+  cancelBrowserProfileSignIn?: (site: AccountSite) => Promise<SignInStatus>;
+  readBrowserProfileAgain?: (site: AccountSite) => Promise<SignInStatus>;
+  openFullDiskAccess?: () => Promise<void>;
+  /** Opens the first-run setup again (absent where the app cannot run it, as in a browser). */
+  onRunSetup?: () => void;
   onSearchSourcesChange: (sources: MediaSearchSource[]) => void | Promise<void>;
   /** Whether a song's recognised lyrics are looked up in the public catalogue of synced lyrics. */
   lyricsCatalogue: boolean;
   onLyricsCatalogueChange: (on: boolean) => void | Promise<void>;
+  /** Backing tracks that keep harmonies (the slower separation model). */
+  keepBackingVocals: boolean;
+  onKeepBackingVocalsChange: (on: boolean) => void | Promise<void>;
   uvrDetection: UvrDetectionResult | null;
   onThemeModeChange: (themeMode: ThemeMode) => void | Promise<void>;
   onAccentColorChange: (accentColor: AccentColor) => void | Promise<void>;
@@ -90,14 +119,6 @@ function previewToken(token: string | null): string {
   return `${trimmed.slice(0, 4)}${"•".repeat(8)}${trimmed.slice(-4)}`;
 }
 
-const choiceClasses =
-  "min-h-10 rounded-md border border-border bg-card text-sm font-medium text-foreground " +
-  "transition-colors duration-150 ease-out " +
-  "hover:enabled:border-line-strong hover:enabled:bg-muted " +
-  "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]";
-
-const choiceSelectedClasses = "border-primary bg-accent-soft text-accent-strong";
-
 export function SettingsPanel({
   open,
   onClose,
@@ -113,11 +134,30 @@ export function SettingsPanel({
   onSearchSourcesChange,
   lyricsCatalogue,
   onLyricsCatalogueChange,
+  keepBackingVocals,
+  onKeepBackingVocalsChange,
   loadTvLink,
   setOpenAtLogin,
   loadStorage,
   setMvCacheLimit,
   clearTvCache,
+  loadLyricsModels,
+  chooseLyricsModel,
+  cancelLyricsModelDownload,
+  loadYoutubeSignIn,
+  signInToYoutube,
+  signOutOfYoutube,
+  cancelYoutubeSignIn,
+  loadBilibiliSignIn,
+  signInToBilibili,
+  signOutOfBilibili,
+  browserProfiles,
+  useBrowserProfile,
+  signInInBrowserProfile,
+  cancelBrowserProfileSignIn,
+  readBrowserProfileAgain,
+  openFullDiskAccess,
+  onRunSetup,
   uvrDetection,
   onThemeModeChange,
   onAccentColorChange,
@@ -173,116 +213,87 @@ export function SettingsPanel({
             aria-hidden="true"
             className="cursor-pointer bg-black/35"
           />
-          <div className="grid content-start gap-4 overflow-y-auto border-l border-border bg-card p-4 shadow-[var(--shadow-overlay)]">
-            <header className="flex items-start justify-between gap-3">
+          <div className="settingsPanel">
+            <header className="settingsHead">
               <div>
-                <Eyebrow>{t("settings:eyebrow")}</Eyebrow>
-                <h2 className="m-0 text-2xl font-semibold text-foreground">{t("settings:title")}</h2>
+                <p className="settingsEyebrow">{t("settings:eyebrow")}</p>
+                <h2 className="settingsTitle">{t("settings:title")}</h2>
               </div>
-              <Button onClick={onClose}>{t("common:actions.cancel")}</Button>
+              <button
+                type="button"
+                className="settingsClose"
+                aria-label={t("settings:close")}
+                title={t("settings:close")}
+                onClick={onClose}
+              >
+                <Icon name="close" className="size-5" />
+              </button>
             </header>
 
-            <section className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs">
-              <div>
-                <h3 className="m-0 text-sm font-semibold text-foreground">
-                  {t("settings:appearance.title")}
-                </h3>
-                <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
-                  {t("settings:appearance.description")}
-                </p>
-              </div>
-              <div
-                role="group"
-                aria-label={t("settings:appearance.modeLabel")}
-                className="grid grid-cols-3 gap-2"
-              >
-                {THEME_MODES.map((mode) => {
-                  const selected = mode === themeMode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      data-selected={selected}
-                      onClick={() => void onThemeModeChange(mode)}
-                      className={cn(choiceClasses, selected && choiceSelectedClasses)}
-                    >
-                      {t(`settings:appearance.modes.${mode}`)}
-                    </button>
-                  );
-                })}
-              </div>
-              <div
-                role="group"
-                aria-label={t("settings:appearance.accentLabel")}
-                className="grid grid-cols-2 gap-2"
-              >
-                {ACCENT_COLORS.map((color) => {
-                  const selected = color === accentColor;
-                  return (
-                    <button
-                      key={color}
-                      type="button"
-                      data-accent={color}
-                      data-selected={selected}
-                      onClick={() => void onAccentColorChange(color)}
-                      className={cn(
-                        choiceClasses,
-                        "inline-flex items-center justify-start gap-2 px-3",
-                        selected && choiceSelectedClasses
-                      )}
-                    >
-                      <span
-                        className="block size-3.5 rounded-none bg-primary"
-                        data-accent-swatch={color}
-                        style={{ boxShadow: "0 0 0 2px color-mix(in srgb, var(--primary) 18%, transparent)" }}
-                      />
-                      {t(`settings:appearance.accents.${color}`)}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="m-0 mt-1 text-xs font-medium text-muted-foreground">{t("settings:appearance.homeLabel")}</p>
-              <div role="group" aria-label={t("settings:appearance.homeLabel")} className="grid grid-cols-2 gap-2">
-                {HOME_LOOKS.map((look) => {
-                  const selected = look === homeLook;
-                  return (
-                    <button
-                      key={look}
-                      type="button"
-                      data-selected={selected}
-                      title={t(`settings:appearance.homeHints.${look}`)}
-                      onClick={() => void onHomeLookChange(look)}
-                      className={cn(choiceClasses, selected && choiceSelectedClasses)}
-                    >
-                      {t(`settings:appearance.homeLooks.${look}`)}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+            <SettingsSection title={t("settings:appearance.title")}>
+              <SettingsChoices label={t("settings:appearance.modeLabel")}>
+                {THEME_MODES.map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className="settingsChoice"
+                    aria-pressed={mode === themeMode}
+                    onClick={() => void onThemeModeChange(mode)}
+                  >
+                    {t(`settings:appearance.modes.${mode}`)}
+                  </button>
+                ))}
+              </SettingsChoices>
+              <SettingsChoices label={t("settings:appearance.accentLabel")} columns={2}>
+                {ACCENT_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    data-accent={color}
+                    className="settingsChoice settingsChoiceStart"
+                    aria-pressed={color === accentColor}
+                    onClick={() => void onAccentColorChange(color)}
+                  >
+                    <span className="settingsSwatch" data-accent-swatch={color} aria-hidden="true" />
+                    {t(`settings:appearance.accents.${color}`)}
+                  </button>
+                ))}
+              </SettingsChoices>
+              <p className="settingsSubLabel">{t("settings:appearance.homeLabel")}</p>
+              <SettingsChoices label={t("settings:appearance.homeLabel")}>
+                {HOME_LOOKS.map((look) => (
+                  <button
+                    key={look}
+                    type="button"
+                    className="settingsChoice"
+                    aria-pressed={look === homeLook}
+                    title={t(`settings:appearance.homeHints.${look}`)}
+                    onClick={() => void onHomeLookChange(look)}
+                  >
+                    {t(`settings:appearance.homeLooks.${look}`)}
+                  </button>
+                ))}
+              </SettingsChoices>
+            </SettingsSection>
 
-            <section className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs">
-              <div>
-                <h3 className="m-0 text-sm font-semibold text-foreground">
-                  {t("settings:language.title")}
-                </h3>
-                <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
-                  {t("settings:language.description")}
-                </p>
-              </div>
-              <LanguageSwitcher value={locale} onChange={onLocaleChange} t={t} />
-            </section>
+            <SettingsSection title={t("settings:language.title")}>
+              <SettingsChoices label={t("common:language.label")}>
+                {SUPPORTED_LOCALES.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className="settingsChoice"
+                    aria-pressed={item === locale}
+                    onClick={() => void onLocaleChange(item)}
+                  >
+                    {item === "en" ? t("common:language.english") : t("common:language.chinese")}
+                  </button>
+                ))}
+              </SettingsChoices>
+            </SettingsSection>
 
-            <section className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs">
-              <div>
-                <h3 className="m-0 text-sm font-semibold text-foreground">
-                  {t("settings:searchSources.title")}
-                </h3>
-                <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
-                  {t("settings:searchSources.description")}
-                </p>
-              </div>
-              <div role="group" aria-label={t("settings:searchSources.title")} className="grid grid-cols-2 gap-2">
+            <SettingsSection title={t("settings:searchSources.title")}>
+              <SettingsChoices label={t("settings:searchSources.title")}>
                 {MEDIA_SEARCH_SOURCES.map((source) => {
                   const selected = searchSources.includes(source);
                   // A search needs somewhere to look: the last source stays on.
@@ -291,10 +302,10 @@ export function SettingsPanel({
                     <button
                       key={source}
                       type="button"
+                      className="settingsChoice"
                       aria-pressed={selected}
                       disabled={last}
                       title={last ? t("settings:searchSources.keepOne") : undefined}
-                      className={cn(choiceClasses, selected && choiceSelectedClasses)}
                       onClick={() =>
                         void onSearchSourcesChange(
                           selected ? searchSources.filter((item) => item !== source) : [...searchSources, source]
@@ -305,32 +316,83 @@ export function SettingsPanel({
                     </button>
                   );
                 })}
-              </div>
-            </section>
+              </SettingsChoices>
+            </SettingsSection>
 
-            <section className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs">
-              <div>
-                <h3 className="m-0 text-sm font-semibold text-foreground">
-                  {t("settings:lyricsCatalogue.title")}
-                </h3>
-                <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
-                  {t("settings:lyricsCatalogue.description")}
-                </p>
-              </div>
-              <div role="group" aria-label={t("settings:lyricsCatalogue.title")} className="grid grid-cols-2 gap-2">
+            <YoutubeAccountSection
+              open={open}
+              loadStatus={loadYoutubeSignIn}
+              signIn={signInToYoutube}
+              signOut={signOutOfYoutube}
+              cancel={cancelYoutubeSignIn}
+              profiles={browserProfiles}
+              useProfile={useBrowserProfile ? (browser, dir) => useBrowserProfile("youtube", browser, dir) : undefined}
+              signInInProfile={signInInBrowserProfile ? () => signInInBrowserProfile("youtube") : undefined}
+              stopProfileSignIn={cancelBrowserProfileSignIn ? () => cancelBrowserProfileSignIn("youtube") : undefined}
+              readAgain={readBrowserProfileAgain ? () => readBrowserProfileAgain("youtube") : undefined}
+              openFullDiskAccess={openFullDiskAccess}
+              t={t}
+            />
+
+            <YoutubeAccountSection
+              site="bilibili"
+              open={open}
+              loadStatus={loadBilibiliSignIn}
+              signIn={signInToBilibili}
+              signOut={signOutOfBilibili}
+              profiles={browserProfiles}
+              useProfile={useBrowserProfile ? (browser, dir) => useBrowserProfile("bilibili", browser, dir) : undefined}
+              signInInProfile={signInInBrowserProfile ? () => signInInBrowserProfile("bilibili") : undefined}
+              stopProfileSignIn={cancelBrowserProfileSignIn ? () => cancelBrowserProfileSignIn("bilibili") : undefined}
+              readAgain={readBrowserProfileAgain ? () => readBrowserProfileAgain("bilibili") : undefined}
+              openFullDiskAccess={openFullDiskAccess}
+              t={t}
+            />
+
+            <SettingsSection
+              title={t("settings:lyricsCatalogue.title")}
+              description={t("settings:lyricsCatalogue.description")}
+            >
+              <SettingsChoices label={t("settings:lyricsCatalogue.title")}>
                 {[true, false].map((on) => (
                   <button
                     key={String(on)}
                     type="button"
+                    className="settingsChoice"
                     aria-pressed={lyricsCatalogue === on}
-                    className={cn(choiceClasses, lyricsCatalogue === on && choiceSelectedClasses)}
                     onClick={() => void onLyricsCatalogueChange(on)}
                   >
                     {t(on ? "settings:lyricsCatalogue.on" : "settings:lyricsCatalogue.off")}
                   </button>
                 ))}
-              </div>
-            </section>
+              </SettingsChoices>
+            </SettingsSection>
+
+            <LyricsModelSection
+              open={open}
+              loadStatus={loadLyricsModels}
+              choose={chooseLyricsModel}
+              cancel={cancelLyricsModelDownload}
+              t={t}
+            />
+
+            {uvrDetection?.keepBackingAvailable ? (
+              <SettingsSection title={t("settings:separation.title")} description={t("settings:separation.note")}>
+                <SettingsChoices label={t("settings:separation.title")}>
+                  {[false, true].map((on) => (
+                    <button
+                      key={String(on)}
+                      type="button"
+                      className="settingsChoice"
+                      aria-pressed={keepBackingVocals === on}
+                      onClick={() => void onKeepBackingVocalsChange(on)}
+                    >
+                      {t(on ? "settings:separation.keep" : "settings:separation.remove")}
+                    </button>
+                  ))}
+                </SettingsChoices>
+              </SettingsSection>
+            ) : null}
 
             <TvLinkSection open={open} loadStatus={loadTvLink} setOpenAtLogin={setOpenAtLogin} t={t} />
 
@@ -339,27 +401,18 @@ export function SettingsPanel({
               loadStatus={loadStorage}
               setMvCacheLimit={setMvCacheLimit}
               clearTvCache={clearTvCache}
-              choiceClasses={choiceClasses}
-              choiceSelectedClasses={choiceSelectedClasses}
               t={t}
             />
 
-            <section
-              id="settings-hf-token"
-              className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs scroll-mt-4"
-            >
-              <div>
-                <h3 className="m-0 text-sm font-semibold text-foreground">
-                  {t("settings:hf.title")}
-                </h3>
-                <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
-                  {t("settings:hf.description")}
-                </p>
-              </div>
-              <label className="grid gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground" htmlFor={HF_TOKEN_FIELD_ID}>
-                {t("settings:hf.fieldLabel")}
+            {/* Rarely needed (2026-10-07: "HF token, mirror and model dir go to Advanced only"), folded. */}
+            <details className="settingsAdvanced">
+              <summary>{t("settings:advanced.title")}</summary>
+            <SettingsSection id="settings-hf-token" title={t("settings:hf.title")} description={t("settings:hf.description")}>
+              <label className="settingsField" htmlFor={HF_TOKEN_FIELD_ID}>
+                <span className="settingsFieldLabel">{t("settings:hf.fieldLabel")}</span>
                 <input
                   id={HF_TOKEN_FIELD_ID}
+                  className="settingsInput"
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
@@ -372,62 +425,48 @@ export function SettingsPanel({
                       void onHfTokenChange(tokenDraft.trim() || null);
                     }
                   }}
-                  className="min-h-10 rounded-md border border-border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:border-line-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                 />
               </label>
-              {hfToken ? (
-                <p className="m-0 text-xs font-medium text-muted-foreground">
-                  {t("settings:hf.currentToken", { preview: previewToken(hfToken) })}
-                </p>
-              ) : (
-                <p className="m-0 text-xs font-medium text-muted-foreground">
-                  {t("settings:hf.notSet")}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  onClick={() => void onHfTokenChange(tokenDraft.trim() || null)}
+              <p className="settingsNote">
+                {hfToken ? t("settings:hf.currentToken", { preview: previewToken(hfToken) }) : t("settings:hf.notSet")}
+              </p>
+              <div className="settingsActions">
+                <button
+                  type="button"
+                  className="settingsAction"
                   disabled={!tokenChanged}
+                  onClick={() => void onHfTokenChange(tokenDraft.trim() || null)}
                 >
                   {t("settings:hf.save")}
-                </Button>
+                </button>
                 {hfToken ? (
-                  <Button
+                  <button
+                    type="button"
+                    className="settingsAction"
                     onClick={() => {
                       setTokenDraft("");
                       void onHfTokenChange(null);
                     }}
                   >
                     {t("settings:hf.clear")}
-                  </Button>
+                  </button>
                 ) : null}
-                <a
-                  className="inline-flex min-h-10 items-center rounded-md border border-transparent bg-transparent px-3 text-sm font-medium text-accent-strong underline-offset-4 transition-colors hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
-                  href={HF_TOKEN_DOCS_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <a className="settingsAction settingsLink" href={HF_TOKEN_DOCS_URL} target="_blank" rel="noreferrer">
                   {t("settings:hf.helpLink")}
                 </a>
               </div>
-            </section>
+            </SettingsSection>
 
-            <section
+            <SettingsSection
               id="settings-hf-endpoint"
-              className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs scroll-mt-4"
+              title={t("settings:endpoint.title")}
+              description={t("settings:endpoint.description")}
             >
-              <div>
-                <h3 className="m-0 text-sm font-semibold text-foreground">
-                  {t("settings:endpoint.title")}
-                </h3>
-                <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
-                  {t("settings:endpoint.description")}
-                </p>
-              </div>
-              <label className="grid gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground" htmlFor="settings-hf-endpoint-input">
-                {t("settings:endpoint.fieldLabel")}
+              <label className="settingsField" htmlFor="settings-hf-endpoint-input">
+                <span className="settingsFieldLabel">{t("settings:endpoint.fieldLabel")}</span>
                 <input
                   id="settings-hf-endpoint-input"
+                  className="settingsInput"
                   type="text"
                   inputMode="url"
                   autoComplete="off"
@@ -441,85 +480,70 @@ export function SettingsPanel({
                       void onHfEndpointChange(endpointDraft.trim() || null);
                     }
                   }}
-                  className="min-h-10 rounded-md border border-border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:border-line-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                 />
               </label>
-              <p className="m-0 text-xs font-medium text-muted-foreground">
-                {hfEndpoint
-                  ? t("settings:endpoint.current", { endpoint: hfEndpoint })
-                  : t("settings:endpoint.notSet")}
+              <p className="settingsNote">
+                {hfEndpoint ? t("settings:endpoint.current", { endpoint: hfEndpoint }) : t("settings:endpoint.notSet")}
               </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  onClick={() => void onHfEndpointChange(endpointDraft.trim() || null)}
+              <div className="settingsActions">
+                <button
+                  type="button"
+                  className="settingsAction"
                   disabled={!endpointChanged}
+                  onClick={() => void onHfEndpointChange(endpointDraft.trim() || null)}
                 >
                   {t("settings:endpoint.save")}
-                </Button>
-                <Button
+                </button>
+                <button
+                  type="button"
+                  className="settingsAction"
+                  disabled={hfEndpoint === HF_MIRROR_CHINA && endpointDraft === HF_MIRROR_CHINA}
                   onClick={() => {
                     setEndpointDraft(HF_MIRROR_CHINA);
                     void onHfEndpointChange(HF_MIRROR_CHINA);
                   }}
-                  disabled={hfEndpoint === HF_MIRROR_CHINA && endpointDraft === HF_MIRROR_CHINA}
                 >
                   {t("settings:endpoint.useChinaMirror")}
-                </Button>
+                </button>
                 {hfEndpoint ? (
-                  <Button
+                  <button
+                    type="button"
+                    className="settingsAction"
                     onClick={() => {
                       setEndpointDraft("");
                       void onHfEndpointChange(null);
                     }}
                   >
                     {t("settings:endpoint.clear")}
-                  </Button>
+                  </button>
                 ) : null}
-                <a
-                  className="inline-flex min-h-10 items-center rounded-md border border-transparent bg-transparent px-3 text-sm font-medium text-accent-strong underline-offset-4 transition-colors hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
-                  href={HF_MIRROR_DOCS_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <a className="settingsAction settingsLink" href={HF_MIRROR_DOCS_URL} target="_blank" rel="noreferrer">
                   {t("settings:endpoint.helpLink")}
                 </a>
               </div>
-            </section>
+            </SettingsSection>
 
-            <section
+            <SettingsSection
               id="settings-separator-model-dir"
-              className="grid gap-3 rounded-lg border border-border bg-muted p-3 shadow-2xs scroll-mt-4"
+              title={t("settings:separator.title")}
+              description={t("settings:separator.description")}
             >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="m-0 text-sm font-semibold text-foreground">
-                    {t("settings:separator.title")}
-                  </h3>
-                  <p className="mt-1 text-sm font-medium leading-normal text-muted-foreground">
-                    {t("settings:separator.description")}
-                  </p>
-                </div>
-                {usingAutoLink ? (
-                  <span
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-accent-soft px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-accent-strong"
-                    title={uvrDetection?.uvrRoot ?? undefined}
-                  >
+              {usingAutoLink ? (
+                <p className="settingsNote" title={uvrDetection?.uvrRoot ?? undefined}>
+                  <span className="settingsTag">
                     {t("settings:separator.autoBadge", { count: uvrDetection?.modelCount ?? 0 })}
                   </span>
-                ) : null}
-              </div>
-              {usingAutoLink ? (
-                <p className="m-0 text-xs font-medium text-muted-foreground">
                   {t("settings:separator.autoBody", {
                     count: uvrDetection?.modelCount ?? 0,
                     model: uvrDetection?.preferredModel ?? "—"
                   })}
                 </p>
               ) : null}
-              <label className="grid gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground" htmlFor={SEPARATOR_MODEL_DIR_FIELD_ID}>
-                {t("settings:separator.fieldLabel")}
+              <label className="settingsField" htmlFor={SEPARATOR_MODEL_DIR_FIELD_ID}>
+                <span className="settingsFieldLabel">{t("settings:separator.fieldLabel")}</span>
                 <input
                   id={SEPARATOR_MODEL_DIR_FIELD_ID}
+                  className="settingsInput"
                   type="text"
                   autoComplete="off"
                   spellCheck={false}
@@ -532,17 +556,18 @@ export function SettingsPanel({
                       void onSeparatorModelDirChange(modelDirDraft.trim() || null);
                     }
                   }}
-                  className="min-h-10 rounded-md border border-border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:border-line-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                 />
               </label>
-              <p className="m-0 text-xs font-medium text-muted-foreground">
+              <p className="settingsNote">
                 {separatorModelDir
                   ? t("settings:separator.current", { dir: separatorModelDir })
                   : t("settings:separator.notSet")}
               </p>
-              <div className="flex flex-wrap gap-2">
+              <div className="settingsActions">
                 {onPickFolder ? (
-                  <Button
+                  <button
+                    type="button"
+                    className="settingsAction"
                     onClick={async () => {
                       const picked = await onPickFolder();
                       if (picked) {
@@ -552,26 +577,33 @@ export function SettingsPanel({
                     }}
                   >
                     {t("settings:separator.browse")}
-                  </Button>
+                  </button>
                 ) : null}
-                <Button
-                  onClick={() => void onSeparatorModelDirChange(modelDirDraft.trim() || null)}
+                <button
+                  type="button"
+                  className="settingsAction"
                   disabled={!modelDirChanged}
+                  onClick={() => void onSeparatorModelDirChange(modelDirDraft.trim() || null)}
                 >
                   {t("settings:separator.save")}
-                </Button>
+                </button>
                 {separatorModelDir ? (
-                  <Button
+                  <button
+                    type="button"
+                    className="settingsAction"
                     onClick={() => {
                       setModelDirDraft("");
                       void onSeparatorModelDirChange(null);
                     }}
                   >
                     {t("settings:separator.clear")}
-                  </Button>
+                  </button>
                 ) : null}
                 {onRedetectUvr ? (
-                  <Button
+                  <button
+                    type="button"
+                    className="settingsAction"
+                    disabled={redetecting}
                     onClick={async () => {
                       setRedetecting(true);
                       try {
@@ -580,21 +612,26 @@ export function SettingsPanel({
                         setRedetecting(false);
                       }
                     }}
-                    disabled={redetecting}
                   >
                     {redetecting ? t("settings:separator.redetecting") : t("settings:separator.redetectUvr")}
-                  </Button>
+                  </button>
                 ) : null}
-                <a
-                  className="inline-flex min-h-10 items-center rounded-md border border-transparent bg-transparent px-3 text-sm font-medium text-accent-strong underline-offset-4 transition-colors hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
-                  href={UVR_MODELS_DOCS_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <a className="settingsAction settingsLink" href={UVR_MODELS_DOCS_URL} target="_blank" rel="noreferrer">
                   {t("settings:separator.helpLink")}
                 </a>
               </div>
-            </section>
+            </SettingsSection>
+            </details>
+
+            {onRunSetup ? (
+              <SettingsSection title={t("settings:setupAgain.title")}>
+                <div className="settingsActions">
+                  <button type="button" className="settingsAction" onClick={onRunSetup}>
+                    {t("settings:setupAgain.action")}
+                  </button>
+                </div>
+              </SettingsSection>
+            ) : null}
           </div>
         </motion.aside>
       ) : null}

@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { RoomQueueItem } from "../../shared/types.js";
 
-const statuses = new Set(["queued", "running", "complete", "failed", "canceled"]);
+const statuses = new Set(["queued", "running", "ready", "playing", "complete", "failed", "canceled"]);
 
 function parseItem(value: unknown): RoomQueueItem {
   if (!value || typeof value !== "object") throw new Error("Invalid room queue item.");
@@ -36,9 +36,12 @@ export function loadRoomQueue(filePath: string): RoomQueueItem[] {
   if (new Set(queue.map((item) => item.id)).size !== queue.length) throw new Error("Duplicate room queue IDs.");
   // An interrupted process cannot still be running. Require a deliberate retry
   // instead of silently repeating a download or claiming playback has resumed.
-  return queue.map((item) => item.status === "running"
-    ? { ...item, status: "failed", error: "Processing was interrupted when the app closed. Retry this song." }
-    : item);
+  // A song that was being sung when the app closed counts as sung.
+  return queue
+    .filter((item) => item.status !== "playing")
+    .map((item) => item.status === "running"
+      ? { ...item, status: "failed", error: "Processing was interrupted when the app closed. Retry this song." }
+      : item);
 }
 
 export function saveRoomQueue(filePath: string, queue: RoomQueueItem[]): void {

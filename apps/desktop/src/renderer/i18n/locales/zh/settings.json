@@ -2,9 +2,9 @@
   "button": "设置",
   "eyebrow": "偏好设置",
   "title": "设置",
+  "close": "关闭",
   "appearance": {
     "title": "外观",
-    "description": "选择浅色/深色，以及四套工业配色。每套配色会重绘整个 Studio 外壳。",
     "modeLabel": "主题模式",
     "accentLabel": "配色方案",
     "modes": {
@@ -29,27 +29,26 @@
     }
   },
   "language": {
-    "title": "语言",
-    "description": "在英文和中文之间切换桌面界面。CLI 输出仍保持英文。"
+    "title": "语言"
   },
   "hf": {
     "title": "HuggingFace Token",
-    "description": "可选。用来加速模型下载(audio-separator、faster-whisper),并避免桌面端首次下载模型时被 HF Hub 限速(429)。Token 仅本地保存,以 HF_TOKEN 环境变量注入 CLI 子进程。",
+    "description": "模型下载被限速时填。",
     "fieldLabel": "Token",
     "placeholder": "hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     "currentToken": "当前:{{preview}}",
-    "notSet": "未设置 Token —— 匿名下载会被限速。",
+    "notSet": "未设置。",
     "save": "保存",
     "clear": "清除",
     "helpLink": "从 huggingface.co 申请 Token"
   },
   "endpoint": {
     "title": "HuggingFace 镜像",
-    "description": "可选。把所有 HuggingFace 模型下载请求路由到指定镜像站。如果你所在的网络访问不了 huggingface.co,推荐使用 https://hf-mirror.com。",
+    "description": "连不上 huggingface.co 时用镜像。",
     "fieldLabel": "镜像 URL",
     "placeholder": "https://hf-mirror.com",
     "current": "正在使用:{{endpoint}}",
-    "notSet": "使用默认 huggingface.co。",
+    "notSet": "用默认的 huggingface.co。",
     "save": "保存",
     "clear": "重置",
     "useChinaMirror": "使用国内镜像",
@@ -57,35 +56,54 @@
   },
   "separator": {
     "title": "伴奏生成模型目录",
-    "description": "可选。复用本地已下载的 audio-separator 模型(.onnx / .pth / .ckpt),无需重新从 HuggingFace 拉取。如果检测到 Ultimate Vocal Remover,会自动链接它的模型;你也可以手动指向任意目录。",
+    "description": "用本机已有的分离模型（比如 UVR 的）。",
     "fieldLabel": "目录路径",
     "placeholder": "/path/to/separator/models",
     "current": "正在使用:{{dir}}",
-    "notSet": "使用 audio-separator 默认缓存(首次使用时会从 HuggingFace 下载)。",
+    "notSet": "用 audio-separator 的默认缓存。",
     "browse": "浏览…",
     "save": "保存",
     "clear": "重置",
     "redetectUvr": "重新检测 UVR",
     "redetecting": "检测中…",
     "autoBadge": "已自动链接 UVR({{count}})",
-    "autoBody": "已链接你 Ultimate Vocal Remover 安装中的 {{count}} 个模型文件。桌面端会把 {{model}} 传给 audio-separator,保证伴奏生成离线运行。",
+    "autoBody": "用 {{model}}。",
     "helpLink": "了解 Ultimate Vocal Remover"
   },
   "searchSources": {
     "title": "搜索源",
-    "description": "搜歌时去哪些视频网站找。YouTube 在中国大陆通常打不开，那里默认只用 Bilibili。",
     "keepOne": "至少保留一个搜索源"
+  },
+  "youtubeAccount": {
+    "title": "YouTube 账号",
+    "description": "YouTube 有时要登录才给下载。只在下载时用这个账号；YouTube 可能会限制这样用的账号。",
+    "signedIn": "已登录",
+    "signedOut": "未登录",
+    "signingIn": "正在 {{browser}} 里登录…",
+    "signIn": "登录",
+    "signOut": "退出登录",
+    "noBrowser": "要用 Chrome、Edge 或 Brave 登录，这台电脑上没找到",
+    "cancel": "取消"
+  },
+  "bilibiliAccount": {
+    "title": "B 站账号",
+    "description": "登录后，只给登录用户看的视频也能做成歌。",
+    "signedIn": "已登录",
+    "signedInAs": "已登录：{{name}}",
+    "signedOut": "未登录",
+    "signingIn": "正在登录…",
+    "signIn": "登录",
+    "signOut": "退出登录"
   },
   "lyricsCatalogue": {
     "title": "歌词库",
-    "description": "歌词是从声音里识别出来的，常有错字。开着时，会按歌名和歌手到公开的歌词库（LRCLIB）找带时间的歌词，和这首歌的声音对得上才换上，对不上就保留识别的结果。歌词库会知道你做的是哪首歌。",
+    "description": "按歌名到公开歌词库（LRCLIB）找词，对得上才用。",
     "on": "找",
     "off": "不找"
   },
   "tv": {
     "title": "电视",
     "loginTitle": "后台",
-    "description": "电视上的 VocalFlow 靠这台 Mac 上的点歌服务找歌、点歌。",
     "server": "点歌服务",
     "serverOn": "运行中",
     "serverOnAuto": "运行中，开机会自己启动",
@@ -99,7 +117,7 @@
     "serverOffHint": "点歌服务没开，电视会显示找不到 Mac。",
     "tvOffHint": "打开电视上的 VocalFlow，并确认电视和这台 Mac 连的是同一个 Wi-Fi。",
     "login": "登录这台 Mac 时自动打开 Studio",
-    "loginDescription": "电视上点新歌要靠 Studio 来做。Mac 重启后没人打开它，新歌就会做不出来。",
+    "loginDescription": "电视点新歌要靠 Studio 来做，Mac 重启后它得开着。",
     "ago": {
       "seconds": "{{count}} 秒前",
       "minutes": "{{count}} 分钟前",
@@ -108,16 +126,83 @@
   },
   "storage": {
     "title": "占用空间",
-    "description": "曲库和电视缓存在这台 Mac 上占了多少。",
     "library": "曲库",
     "mvCache": "MV 缓存",
     "copies": "电视用的视频副本",
     "free": "磁盘剩余",
     "ofLimit": "{{used}} / {{limit}}",
     "songs": "{{count}} 首",
-    "mvLimit": "电视放过的在线 MV 最多留多少。一首大约 60 MB；满了先删最久没放的。",
+    "mvLimit": "MV 缓存上限",
     "mvOff": "不留",
     "clear": "清理电视缓存（{{size}}）",
-    "clearNote": "不动曲库。下次放这些歌时会重新准备。"
+    "clearNote": "不动曲库。"
+  },
+  "lyricsModel": {
+    "title": "歌词识别",
+    "bundled": "已内置",
+    "downloaded": "已下载",
+    "download": "下载 {{size}}",
+    "downloading": "下载中 {{percent}}%",
+    "cancel": "取消",
+    "failed": "下载没完成：{{reason}}。可以再点一次接着下；在国内可以在高级设置里填 Hugging Face 镜像。",
+    "models": {
+      "small": {
+        "label": "标准",
+        "note": "装好就有，一首歌大约半分钟。"
+      },
+      "medium": {
+        "label": "更准",
+        "note": "错字少约五分之一，慢两三倍。"
+      },
+      "qwen3-asr": {
+        "label": "最准",
+        "note": "中文歌错字少很多，英文歌少一点；每首多十几秒。"
+      }
+    }
+  },
+  "setupAgain": {
+    "title": "首次设置",
+    "action": "再走一遍"
+  },
+  "browserProfile": {
+    "lastUsed": "上次用的",
+    "use": "用这个资料",
+    "change": "换一个资料",
+    "useBrowser": "用浏览器里的账号",
+    "separate": "用单独的窗口登录",
+    "using": "用 {{browser}} 的「{{name}}」资料。",
+    "signedIn": "用 {{browser}}「{{name}}」里的登录",
+    "notSignedIn": "「{{name}}」还没登录 {{site}}。",
+    "signIn": "在 {{browser}} 里登录 {{site}}",
+    "signingIn": "已经在 {{browser}} 的「{{name}}」里打开了 {{site}} 的登录页，在那里登录。登录好以后这里会自己接着走（{{browser}} 存下登录大约要半分钟）。",
+    "waiting": "正在等你在 {{browser}}「{{name}}」里登录…",
+    "reopen": "再打开登录页",
+    "stopWaiting": "不等了",
+    "denied": "要用 {{browser}} 里的账号，macOS 要先允许 VocalFlow Studio 读取它的资料：在「完全磁盘访问权限」里打开 VocalFlow Studio，系统会请你退出并重新打开 Studio。",
+    "deniedShort": "macOS 还没允许 Studio 读取 {{browser}} 的资料",
+    "unreadable": "Studio 读不到「{{name}}」里的 {{site}} 登录：{{browser}} 用钥匙串里的「Safe Storage」锁着它，macOS 没让 Studio 用。点「再读一次」，系统问时输入开机密码，点「始终允许」。",
+    "unreadableShort": "读不到「{{name}}」里的登录",
+    "readAgain": "再读一次",
+    "openSettings": "打开系统设置",
+    "recheck": "再看一次",
+    "gone": "找不到这个资料了。",
+    "finding": "正在找浏览器里的资料…",
+    "pickNote": {
+      "youtube": "选你平时看 YouTube 的资料。在 Mac 上第一次读取时，系统会问能否使用钥匙串里的「Safe Storage」：输入开机密码，点「始终允许」。",
+      "bilibili": "选你平时看 B 站的资料。在 Mac 上第一次读取时，系统会问能否使用钥匙串里的「Safe Storage」：输入开机密码，点「始终允许」。"
+    },
+    "stop": "不用了",
+    "cancel": "取消",
+    "label": "{{browser}} 的资料",
+    "none": "这台电脑上没找到 Chrome、Edge 或 Brave 的资料。"
+  },
+  "separation": {
+    "title": "伴奏",
+    "remove": "去掉全部人声",
+    "keep": "保留和声",
+    "note": "「保留和声」只去掉主唱，和声留在伴奏里；慢很多，4 分多钟的歌要约 5 分钟。模型已内置。"
+  },
+  "advanced": {
+    "title": "高级"
   }
 }

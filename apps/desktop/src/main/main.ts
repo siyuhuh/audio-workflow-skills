@@ -9,6 +9,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type {
+  AccountSite,
   CommandPreview,
   GeneratedAsset,
   GeneratedAssetRole,
@@ -32,6 +33,8 @@ import type {
   MediaSearchSource,
   TvLinkStatus,
   UserSettings,
+  LyricsModelName,
+  LyricsModelsStatus,
   YoutubeSearchResult
 } from "../shared/types.js";
 import { normalizeHomeLook } from "../shared/types.js";
@@ -42,12 +45,42 @@ import { comparableMediaId, scanDiskSongs } from "./lib/diskSongs.js";
 import { coverContentType, songCover } from "./lib/songCover.js";
 import { remoteRoomPage } from "./lib/remotePage.js";
 import { MEDIA_SEARCH_PAGE_SIZE, mergeMediaSearchResults, normalizeSearchSources } from "../shared/mediaSearch.js";
+import { reverbImpulseWav } from "../shared/reverb.js";
+import { loudnessFromEbur128, MIX_SAMPLE_RATE, recordingMixFilter, vocalLiftDb } from "./lib/recordingMix.js";
 import { artistSongs } from "./lib/artistSongs.js";
-import { mvLyrics, tvLinkStatus } from "./lib/tvLink.js";
+import { mvLyrics, songServerMv, tvLinkStatus } from "./lib/tvLink.js";
+import { voicePausesFor } from "./lib/voicePauses.js";
 import { clearTvCache, setMvCacheLimit, storageStatus } from "./lib/storage.js";
+import {
+  LYRICS_MODELS,
+  bytesFetched,
+  downloadSize,
+  downloadedModelFolder,
+  isLyricsModelName,
+  isTextOnlyModel,
+  lyricsModelPlace,
+  removePartialDownloads,
+  textModelRunsHere
+} from "./lib/lyricsModels.js";
 import { JobRetryStore } from "./lib/jobRetryStore.js";
+import { isYoutubeUrl } from "./lib/youtubeCookies.js";
+import { cancelYoutubeSignIn, signInToYoutube, signOutOfYoutube, youtubeCookieFile, youtubeSignInStatus } from "./lib/youtubeSignIn.js";
+import { bilibiliCookieFile, bilibiliSignInStatus, forgetBilibiliAnswer, signInToBilibili, signOutOfBilibili } from "./lib/bilibiliSignIn.js";
+import { FULL_DISK_ACCESS_SETTINGS, listBrowserProfiles } from "./lib/browserProfiles.js";
+import {
+  cancelProfileSignIn,
+  chooseProfile,
+  chosenProfile,
+  forgetProfile,
+  forgetProfileRead,
+  profileCookieFile,
+  refreshProfileRead,
+  signInInProfile
+} from "./lib/profileSignIn.js";
+import { modelHost, setupReach, youtubeCheck } from "./lib/setupChecks.js";
 import { partialPlaybackAssets } from "./lib/partialPlayback.js";
 import { prefetchUrlMetadata } from "./lib/urlMetadata.js";
+import { fetchLinkTitle, placeholderTitle, titleIsPlaceholder } from "./lib/linkTitle.js";
 import {
   createParseState,
   mapScriptStage,
@@ -99,7 +132,11 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
   separatorModelDir: null,
   searchSources: ["youtube", "bilibili"],
   homeLook: "pile",
-  lyricsCatalogue: true
+  lyricsCatalogue: true,
+  keepBackingVocals: false,
+  // Qwen3-ASR where it runs and is on this computer; otherwise lyricsModelForJob falls back to small.
+  lyricsModel: "qwen3-asr",
+  setupVersion: 0
 };
 let userSettings: UserSettings = { ...DEFAULT_USER_SETTINGS };
 let webApiServer: Server | null = null;
@@ -329,6 +366,13 @@ app.whenReady().then(() => {
     roomQueueStorageError = "Saved room queue could not be read. Its file has been preserved.";
     console.warn("[room-queue] Failed to restore queue:", error);
   }
+  // Requests from links that earlier Studios listed under the site's name ("www.bilibili.com") get
+  // their video's title now.
+  for (const item of roomQueue) {
+    if (isHttpUrl(item.input) && titleIsPlaceholder(item.title, item.input)) {
+      titleRoomQueueItemFromLink(item.id, item.input);
+    }
+  }
   // Auto-detect UVR before the renderer mounts so settings load with the
   // shadow folder already wired in. Failures are non-fatal and the
   // renderer can re-trigger detection from the Settings drawer.
@@ -395,6 +439,11 @@ app.on("window-all-closed", () => {
 app.on("before-quit", () => {
   webApiServer?.close();
   webApiServer = null;
+  // A model download does not outlive the app; what came so far is kept for the next try.
+  for (const download of modelDownloads.values()) {
+    download.canceled = true;
+    download.child.kill();
+  }
 });
 
 function registerMediaPermissions(): void {
@@ -550,6 +599,117 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("tv:link", () => tvLink());
   ipcMain.handle("tv:mv-lyrics", (_event, mediaId: unknown) => mvLyrics(String(mediaId ?? "")));
+  ipcMain.handle("lyrics:voice-pauses", async (_event, originalPath: unknown, backingPath: unknown) => {
+    const files = [originalPath, backingPath].map((value) => (typeof value === "string" ? value : ""));
+    if (!files.every((file) => file && mediaExtensions.has(path.extname(file).toLowerCase()) && existsSync(file))) {
+      return null;
+    }
+    const ffmpeg = recordingFfmpegExecutable();
+    return ffmpeg ? voicePausesFor(ffmpeg, files[0], files[1], path.join(app.getPath("userData"), "voice-pauses")) : null;
+  });
+
+  // With a browser profile chosen, the status reads its values (once per 10 minutes), so a profile
+  // Studio cannot read says so instead of "signed in".
+  const youtubeStatus = async () => {
+    await refreshProfileRead(app.getPath("userData"), "youtube");
+    return youtubeSignInStatus(app.getPath("userData"));
+  };
+  ipcMain.handle("youtube:status", () => youtubeStatus());
+  // The separate sign-in, for someone who does not sign in with a profile of their own browser:
+  // Google refuses windows inside an app, so it opens the person's own Chrome on a profile of
+  // Studio's (youtubeSignIn.ts). Chosen, it replaces a browser profile picked before.
+  ipcMain.handle("youtube:sign-in", () => {
+    forgetProfile(app.getPath("userData"), "youtube");
+    return signInToYoutube(app.getPath("userData"));
+  });
+  ipcMain.handle("youtube:cancel-sign-in", () => cancelYoutubeSignIn(app.getPath("userData")));
+  ipcMain.handle("youtube:sign-out", () => signOutOfYoutube(app.getPath("userData")));
+
+  ipcMain.handle("bilibili:status", () => bilibiliSignInStatus(app.getPath("userData")));
+  ipcMain.handle("bilibili:sign-in", (event) => {
+    forgetProfile(app.getPath("userData"), "bilibili");
+    return signInToBilibili(app.getPath("userData"), BrowserWindow.fromWebContents(event.sender));
+  });
+  ipcMain.handle("bilibili:sign-out", () => signOutOfBilibili(app.getPath("userData")));
+
+  // Signing in with a profile of the person's own browser (profileSignIn.ts).
+  const accountStatus = (site: AccountSite) => (site === "youtube" ? youtubeStatus() : bilibiliSignInStatus(app.getPath("userData")));
+  const accountSite = (value: unknown): AccountSite => {
+    if (value !== "youtube" && value !== "bilibili") throw new Error("Unknown site.");
+    return value;
+  };
+  ipcMain.handle("browser-profiles:list", () => listBrowserProfiles());
+  ipcMain.handle("browser-profiles:use", (_event, site: unknown, browser: unknown, dir: unknown) => {
+    const which = accountSite(site);
+    const listed = listBrowserProfiles().profiles;
+    if (!listed.some((profile) => profile.browser === browser && profile.dir === dir)) {
+      throw new Error("That profile is not here.");
+    }
+    cancelProfileSignIn(which);
+    chooseProfile(app.getPath("userData"), which, String(browser), String(dir));
+    // Picked (again): read it now, and let macOS ask about the browser's key again if it was refused.
+    forgetProfileRead(which, true);
+    if (which === "bilibili") forgetBilibiliAnswer();
+    return accountStatus(which);
+  });
+  ipcMain.handle("browser-profiles:sign-in", async (_event, site: unknown) => {
+    const which = accountSite(site);
+    await signInInProfile(app.getPath("userData"), which);
+    forgetProfileRead(which);
+    if (which === "bilibili") forgetBilibiliAnswer();
+    return accountStatus(which);
+  });
+  // "Read again" after Studio could not read the profile's sign-in (the keychain said no).
+  ipcMain.handle("browser-profiles:read-again", (_event, site: unknown) => {
+    const which = accountSite(site);
+    forgetProfileRead(which, true);
+    if (which === "bilibili") forgetBilibiliAnswer();
+    return accountStatus(which);
+  });
+  ipcMain.handle("browser-profiles:cancel", (_event, site: unknown) => {
+    const which = accountSite(site);
+    cancelProfileSignIn(which);
+    return accountStatus(which);
+  });
+  ipcMain.handle("privacy:full-disk-access", async () => {
+    if (process.platform === "darwin") await shell.openExternal(FULL_DISK_ACCESS_SETTINGS);
+  });
+
+  // The first-run setup's checks (SetupGuide in the renderer).
+  ipcMain.handle("setup:reach", () => setupReach());
+  ipcMain.handle("setup:youtube-check", async () => {
+    // With a browser profile chosen, the try goes out with that profile's session, read now and
+    // removed after, as a job does; otherwise with the separate sign-in's file, if any.
+    const userData = app.getPath("userData");
+    const fromProfile = chosenProfile(userData, "youtube") ? await profileCookieFile(userData, "youtube", "check").catch(() => null) : null;
+    const cookies = chosenProfile(userData, "youtube") ? fromProfile : youtubeCookieFile(userData);
+    try {
+      const runtime = await prepareAudioRuntime(ytdlpSearchPlaceholderOptions(), () => {});
+      if (!runtime.python) {
+        return { ok: false, reason: "ytdlp_missing", detail: null, signedIn: Boolean(cookies) };
+      }
+      return await youtubeCheck({
+        python: runtime.python,
+        runtimeArgs: bundledYtdlpRuntimeArgs(runtime.python.command),
+        env: runtime.env,
+        cookies
+      });
+    } catch (error) {
+      return { ok: false, reason: "unknown", detail: error instanceof Error ? error.message : String(error), signedIn: Boolean(cookies) };
+    } finally {
+      if (fromProfile) rmSync(fromProfile, { force: true });
+    }
+  });
+  ipcMain.handle("setup:model-host", () =>
+    modelHost(userSettings.hfEndpoint, (endpoint) => {
+      userSettings = mergeUserSettings(userSettings, { hfEndpoint: endpoint });
+      writeUserSettings();
+    })
+  );
+
+  ipcMain.handle("lyrics-models:list", () => lyricsModelsStatus());
+  ipcMain.handle("lyrics-models:choose", (_event, name: unknown) => chooseLyricsModel(name));
+  ipcMain.handle("lyrics-models:cancel", (_event, name: unknown) => cancelLyricsModelDownload(name));
 
   ipcMain.handle("storage:status", () => storageStatus(defaultDesktopOutputRoot()));
   ipcMain.handle("storage:mv-limit", (_event, megabytes: number) => setMvCacheLimit(defaultDesktopOutputRoot(), megabytes));
@@ -563,33 +723,22 @@ function registerIpcHandlers(): void {
     return openAtLogin();
   });
 
-  ipcMain.handle("metadata:prefetch", async (_event, input: string): Promise<UrlMetadataPreview | null> => {
-    const trimmed = String(input ?? "").trim();
-    if (!trimmed) {
-      return null;
-    }
-    try {
-      // Reuse the existing yt-dlp-only runtime stub used by media search so we
-      // don't trigger whisper/separator install probes for a pure metadata
-      // fetch. The placeholder URL keeps `runtimeNeeds` returning ytDlp-only
-      // even when the user's pasted URL is Bilibili.
-      const runtime = await prepareAudioRuntime(ytdlpSearchPlaceholderOptions(), () => {});
-      if (!runtime.python) {
-        return null;
-      }
-      return await prefetchUrlMetadata(trimmed, {
-        env: runtime.env,
-        python: runtime.python
-      });
-    } catch {
-      return null;
-    }
-  });
+  ipcMain.handle("metadata:prefetch", (_event, input: string): Promise<UrlMetadataPreview | null> =>
+    linkMetadata(String(input ?? "").trim())
+  );
 
-  ipcMain.handle("stream:resolve", async (_event, input: string): Promise<string | null> => {
+  // The Room's MV for a song whose package has no video: the song server's first (a saved MV, or
+  // one lookup shared with the TV and the lyrics check), then a lookup of Studio's own.
+  ipcMain.handle("stream:resolve", async (_event, input: string, mediaId?: unknown): Promise<string | null> => {
     const trimmed = String(input ?? "").trim();
     if (!trimmed || !isHttpUrl(trimmed)) {
       return null;
+    }
+    if (typeof mediaId === "string" && mediaId) {
+      const kept = await songServerMv(mediaId);
+      if (kept) {
+        return kept;
+      }
     }
     try {
       const runtime = await prepareAudioRuntime(ytdlpSearchPlaceholderOptions(), () => {});
@@ -604,8 +753,20 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("room:status", () => roomStatus());
 
-  ipcMain.handle("room:enqueue", (_event, input: string, title: string, requestedBy: string) => {
-    return enqueueRoomSong(input, title, requestedBy);
+  ipcMain.handle("room:enqueue", (_event, input: string, title: string, requestedBy: string, historyId?: string) => {
+    return enqueueRoomSong(input, title, requestedBy, historyId);
+  });
+
+  ipcMain.handle("room:move-item", (_event, itemId: string, toIndex: number) => {
+    return moveRoomQueueItem(itemId, toIndex);
+  });
+
+  ipcMain.handle("room:retry-item", (_event, itemId: string) => {
+    return retryRoomQueueItem(itemId);
+  });
+
+  ipcMain.handle("room:sing-item", (_event, itemId: string | null) => {
+    return singRoomQueueItem(itemId);
   });
 
   ipcMain.handle("room:start-item", (_event, itemId: string) => {
@@ -804,6 +965,163 @@ function ensureHfHomeDir(): string | null {
   return target;
 }
 
+/** Downloads of recognition models under way, by model. */
+const modelDownloads = new Map<LyricsModelName, { child: ReturnType<typeof spawn>; chooseWhenDone: boolean; canceled: boolean }>();
+/** Why the last download of a model stopped, when it failed; cleared by the next try. */
+const modelDownloadErrors = new Map<LyricsModelName, string>();
+/** Whether this computer and runtime can run Qwen3-ASR; asked once, it does not change while the app runs. */
+let textModelRuns: boolean | null = null;
+
+function textModelRunsHereNow(): boolean {
+  if (textModelRuns === null) {
+    const python = bundledPythonInvocation();
+    textModelRuns = textModelRunsHere(python ? path.dirname(path.dirname(python.command)) : null);
+  }
+  return textModelRuns;
+}
+
+/** The models Settings offers on this computer: Qwen3-ASR only where it can run. */
+function lyricsModelsHere(): typeof LYRICS_MODELS {
+  return LYRICS_MODELS.filter((model) => !isTextOnlyModel(model.name) || textModelRunsHereNow());
+}
+
+function lyricsModelPlaceHere(name: LyricsModelName): "bundled" | "downloaded" | null {
+  if (isTextOnlyModel(name) && !textModelRunsHereNow()) {
+    return null;
+  }
+  const bundled = bundledWhisperModelsDir({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
+  return lyricsModelPlace(name, bundled, ensureHfHomeDir());
+}
+
+/**
+ * The model a job recognises lyrics with: the one the job asks for, else the one chosen in
+ * Settings, as long as it is on this computer and runs here; otherwise the bundled one. A job never
+ * fetches a model (the "download and use" rule): fetching is a step the person takes in Settings.
+ */
+function lyricsModelForJob(requested?: string): LyricsModelName {
+  for (const name of [requested?.trim(), userSettings.lyricsModel]) {
+    if (isLyricsModelName(name) && lyricsModelPlaceHere(name) !== null) {
+      return name;
+    }
+  }
+  return "small";
+}
+
+/**
+ * What the script is given for a job's lyrics model: the Whisper model (`--model`), and for
+ * Qwen3-ASR its folder (`--lyrics-text-model`), with Whisper small for the times.
+ */
+function lyricsModelArgs(requested?: string): { whisper: string; textModel: string | null } {
+  const name = lyricsModelForJob(requested);
+  if (!isTextOnlyModel(name)) {
+    return { whisper: name, textModel: null };
+  }
+  return { whisper: "small", textModel: downloadedModelFolder(name, ensureHfHomeDir()) };
+}
+
+function lyricsModelsStatus(): LyricsModelsStatus {
+  const hfHome = ensureHfHomeDir();
+  return {
+    chosen: lyricsModelForJob(),
+    models: lyricsModelsHere().map(({ name, sizeMb }) => {
+      const downloading = modelDownloads.has(name);
+      const total = downloadSize(name);
+      return {
+        name,
+        sizeMb,
+        where: downloading ? null : lyricsModelPlaceHere(name),
+        downloading: downloading ? { received: hfHome ? Math.min(bytesFetched(hfHome, name), total) : 0, total } : null,
+        error: modelDownloadErrors.get(name) ?? null
+      };
+    })
+  };
+}
+
+/** Chooses a model for new songs; one that is not on this computer is downloaded first and chosen when it is. */
+function chooseLyricsModel(name: unknown): LyricsModelsStatus {
+  if (!isLyricsModelName(name) || !lyricsModelsHere().some((model) => model.name === name)) {
+    return lyricsModelsStatus();
+  }
+  // The last model asked for is the one chosen; a download of another one goes on without it.
+  for (const [other, download] of modelDownloads) {
+    download.chooseWhenDone = other === name;
+  }
+  if (lyricsModelPlaceHere(name) !== null) {
+    userSettings = mergeUserSettings(userSettings, { lyricsModel: name });
+    writeUserSettings();
+  } else if (!modelDownloads.has(name)) {
+    startModelDownload(name);
+  }
+  return lyricsModelsStatus();
+}
+
+function cancelLyricsModelDownload(name: unknown): LyricsModelsStatus {
+  const download = isLyricsModelName(name) ? modelDownloads.get(name) : undefined;
+  if (download) {
+    download.canceled = true;
+    download.child.kill();
+  }
+  return lyricsModelsStatus();
+}
+
+/**
+ * Fetches a model into the app's Hugging Face cache with the bundled Python, the same cache a job
+ * loads it from: a Whisper model through faster-whisper, Qwen3-ASR as the repository's files. The
+ * mirror and token set under Advanced apply. Files already fetched are kept; a file that was half
+ * way when the download stopped starts over (huggingface_hub 2.x does not resume one), and its
+ * leftover is removed.
+ */
+function startModelDownload(name: LyricsModelName): void {
+  const repo = LYRICS_MODELS.find((model) => model.name === name)?.repo;
+  const python = bundledPythonInvocation() ?? pythonInvocation();
+  const hfHome = ensureHfHomeDir();
+  if (!repo || !python || !hfHome) {
+    modelDownloadErrors.set(name, !python ? "Python was not found." : "No folder to download into.");
+    return;
+  }
+  modelDownloadErrors.delete(name);
+  removePartialDownloads(hfHome, name);
+  const env: NodeJS.ProcessEnv = withHuggingFaceEnv({
+    ...process.env,
+    PYTHONNOUSERSITE: "1",
+    PYTHONDONTWRITEBYTECODE: "1",
+    HF_HUB_DISABLE_TELEMETRY: "1",
+    // Over Xet a large file stays empty until its last byte has come, so Settings would show 0%
+    // for minutes; over plain HTTP it grows as it arrives (measured 2026-12-11, about 11 MB/s
+    // either way). Mirrors serve plain HTTP only.
+    HF_HUB_DISABLE_XET: "1"
+  });
+  delete env.HF_HUB_OFFLINE;
+  const code = isTextOnlyModel(name)
+    ? "import sys\nfrom huggingface_hub import snapshot_download\nsnapshot_download(sys.argv[1])\n"
+    : "import sys\nfrom faster_whisper.utils import download_model\ndownload_model(sys.argv[1])\n";
+  const child = spawn(python.command, [...python.argsPrefix, "-c", code, repo], { env, stdio: ["ignore", "ignore", "pipe"] });
+  const download = { child, chooseWhenDone: true, canceled: false };
+  modelDownloads.set(name, download);
+  let tail = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    tail = (tail + chunk.toString("utf-8")).slice(-4000);
+  });
+  let ended = false;
+  const end = (failure: string | null) => {
+    if (ended) return;
+    ended = true;
+    modelDownloads.delete(name);
+    removePartialDownloads(hfHome, name);
+    if (lyricsModelPlaceHere(name) !== null) {
+      if (download.chooseWhenDone) {
+        userSettings = mergeUserSettings(userSettings, { lyricsModel: name });
+        writeUserSettings();
+      }
+    } else if (!download.canceled) {
+      const lastLine = tail.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop() ?? "";
+      modelDownloadErrors.set(name, (failure ?? lastLine).slice(0, 240) || "The download stopped.");
+    }
+  };
+  child.on("error", (error) => end(error.message));
+  child.on("close", () => end(null));
+}
+
 function writeUserSettings(): void {
   try {
     mkdirSync(path.dirname(userSettingsFilePath()), { recursive: true });
@@ -901,6 +1219,15 @@ function mergeUserSettings(current: UserSettings, patch: Partial<UserSettings> |
   }
   if ("lyricsCatalogue" in patch) {
     next.lyricsCatalogue = patch.lyricsCatalogue !== false;
+  }
+  if ("keepBackingVocals" in patch) {
+    next.keepBackingVocals = patch.keepBackingVocals === true;
+  }
+  if ("lyricsModel" in patch && isLyricsModelName(patch.lyricsModel)) {
+    next.lyricsModel = patch.lyricsModel;
+  }
+  if ("setupVersion" in patch && Number.isInteger(patch.setupVersion) && (patch.setupVersion as number) >= 0) {
+    next.setupVersion = patch.setupVersion as number;
   }
   return next;
 }
@@ -1003,7 +1330,8 @@ async function runAudioWorkflowJob(jobId: string, options: JobOptions, emitLog: 
 }
 
 async function executeAudioWorkflowJob(jobId: string, options: JobOptions, emitLog: (log: { jobId: string; stream: "stdout" | "stderr"; chunk: string }) => void): Promise<JobResult> {
-  const jobOptions = withDefaultDesktopOutputDir(withAutomaticLocalFallback(options), jobId);
+  // The model that will really be used, so the package's manifest names it.
+  const jobOptions = withDefaultDesktopOutputDir(withAutomaticLocalFallback({ ...options, model: lyricsModelForJob(options.model) }), jobId);
   const retries = new JobRetryStore(path.join(app.getPath("userData"), "job-retries.json"));
   const retry = retries.begin(jobOptions);
   jobOptions.outputDir = retry.outputDir;
@@ -1011,7 +1339,11 @@ async function executeAudioWorkflowJob(jobId: string, options: JobOptions, emitL
   const runtime = await prepareAudioRuntime(jobOptions, (chunk) => {
     emitLog({ jobId, stream: "stderr", chunk });
   });
-  const preview = buildCommandPreview(jobOptions, runtime);
+  const profileCookies = await jobProfileCookies(jobOptions, jobId, (chunk) => emitLog({ jobId, stream: "stderr", chunk }));
+  const forgetProfileCookies = () => {
+    if (profileCookies) rmSync(profileCookies, { force: true });
+  };
+  const preview = buildCommandPreview(jobOptions, runtime, profileCookies);
   const startedAtMs = Date.now();
 
   broadcastJobEvent({
@@ -1158,6 +1490,7 @@ async function executeAudioWorkflowJob(jobId: string, options: JobOptions, emitL
 
     child.on("error", (error) => {
       runningJobs.delete(jobId);
+      forgetProfileCookies();
       pushStderrLine(`spawn error: ${error.message}`);
       emitFailure(null, null);
       reject(new Error(formatSpawnError(error, preview.command)));
@@ -1165,6 +1498,7 @@ async function executeAudioWorkflowJob(jobId: string, options: JobOptions, emitL
 
     child.on("close", (exitCode, signal) => {
       runningJobs.delete(jobId);
+      forgetProfileCookies();
       if (stderrBuffer.length > 0) {
         const event = parseProgressEvent(jobId, stderrBuffer);
         if (event) {
@@ -1357,31 +1691,93 @@ function assertRoomAccess(request: IncomingMessage, url: URL, body?: { token?: s
   }
 }
 
-function enqueueRoomSong(input: string, title: string, requestedBy: string): RoomStatus & { alreadyQueued?: boolean } {
+/** Waiting to be made, being made, or made and waiting to be sung: a request still on the list. */
+function isOpenRequest(entry: RoomQueueItem): boolean {
+  return entry.status === "queued" || entry.status === "running" || entry.status === "ready";
+}
+
+function enqueueRoomSong(input: string, title: string, requestedBy: string, historyId?: string | null): RoomStatus & { alreadyQueued?: boolean } {
   const safeInput = input.trim();
   if (!safeInput) {
     throw new Error("Song URL or input is required.");
   }
-  // A song that is waiting or being made is not put on the list a second time; the caller is told
-  // so. One that failed, or has been made already, can be asked for again.
+  // A song that is on the list (waiting, being made, or ready) is not put on it a second time; the
+  // caller is told so. One that failed, or has been sung, can be asked for again.
   const wanted = normalizeSourceUrl(safeInput);
-  if (roomQueue.some((entry) => (entry.status === "queued" || entry.status === "running") && normalizeSourceUrl(entry.input) === wanted)) {
+  const library = historyId?.trim() || null;
+  if (roomQueue.some((entry) =>
+    isOpenRequest(entry) &&
+    (normalizeSourceUrl(entry.input) === wanted || (library !== null && entry.resultHistoryId === library))
+  )) {
     return { ...roomStatus(), alreadyQueued: true };
   }
-  const safeTitle = title.trim() || shortTitleFromInput(safeInput);
+  // A link without a title of its own (typed on Home, pasted on the phone page, which sends the link
+  // as its title) shows its id until the video's title comes.
+  const untitled = !library && titleIsPlaceholder(title, safeInput);
+  const safeTitle = untitled || !title.trim() ? placeholderTitle(safeInput) : title.trim();
+  const itemId = randomUUID();
   commitRoomQueue([
     ...roomQueue,
     {
-      id: randomUUID(),
+      id: itemId,
       input: safeInput,
       title: safeTitle,
       requestedBy: requestedBy.trim() || "Guest",
       createdAt: new Date().toISOString(),
-      status: "queued",
-      resultHistoryId: null,
+      // A song from the library needs no making.
+      status: library ? "ready" : "queued",
+      resultHistoryId: library,
       error: null
     }
   ]);
+  broadcastRoomStatus();
+  if (untitled && isHttpUrl(safeInput)) {
+    titleRoomQueueItemFromLink(itemId, safeInput);
+  }
+  return roomStatus();
+}
+
+function moveRoomQueueItem(itemId: string, toIndex: number): RoomStatus {
+  const from = roomQueue.findIndex((entry) => entry.id === itemId);
+  if (from < 0) {
+    throw new Error("Queue item not found.");
+  }
+  const next = [...roomQueue];
+  const [item] = next.splice(from, 1);
+  const to = Math.max(0, Math.min(next.length, Math.floor(Number.isFinite(toIndex) ? toIndex : 0)));
+  next.splice(to, 0, item);
+  commitRoomQueue(next);
+  broadcastRoomStatus();
+  return roomStatus();
+}
+
+function retryRoomQueueItem(itemId: string): RoomStatus {
+  const item = roomQueue.find((entry) => entry.id === itemId);
+  if (!item) {
+    throw new Error("Queue item not found.");
+  }
+  if (item.status !== "failed" && item.status !== "canceled") {
+    return roomStatus();
+  }
+  // Asked again now, so Studio makes it again by itself (it starts only songs asked for since it opened).
+  commitRoomQueue(roomQueue.map((entry) =>
+    entry.id === itemId
+      ? { ...entry, status: "queued", error: null, resultHistoryId: null, createdAt: new Date().toISOString() }
+      : entry
+  ));
+  broadcastRoomStatus();
+  return roomStatus();
+}
+
+function singRoomQueueItem(itemId: string | null): RoomStatus {
+  // The song sung before leaves the list; the one asked for becomes the song being sung.
+  const target = itemId ? roomQueue.find((entry) => entry.id === itemId) ?? null : null;
+  commitRoomQueue(
+    roomQueue
+      .filter((entry) => entry.status !== "playing" || entry.id === target?.id)
+      .map((entry) => (entry.id === target?.id ? { ...entry, status: "playing" as const, error: null } : entry))
+  );
+  roomNowPlaying = target ? roomQueue.find((entry) => entry.id === target.id) ?? null : null;
   broadcastRoomStatus();
   return roomStatus();
 }
@@ -1392,13 +1788,12 @@ function startRoomQueueItem(itemId: string): RoomStatus {
     throw new Error("Queue item not found.");
   }
   commitRoomQueue(roomQueue.map((entry) => (entry.id === itemId ? { ...entry, status: "running", error: null } : entry)));
-  roomNowPlaying = { ...item, status: "running", error: null };
   broadcastRoomStatus();
   return roomStatus();
 }
 
 function finishRoomQueueItem(itemId: string, status: RoomQueueItem["status"], resultHistoryId?: string | null, error?: string | null): RoomStatus {
-  const finishedStatus = status === "complete" || status === "failed" || status === "canceled" ? status : "complete";
+  const finishedStatus = status === "ready" || status === "complete" || status === "failed" || status === "canceled" ? status : "complete";
   commitRoomQueue(roomQueue.map((entry) =>
     entry.id === itemId
       ? {
@@ -1426,20 +1821,56 @@ function removeRoomQueueItem(itemId: string): RoomStatus {
 }
 
 function clearRoomQueue(): RoomStatus {
-  commitRoomQueue(roomQueue.filter((entry) => entry.status === "running"));
+  commitRoomQueue(roomQueue.filter((entry) => entry.status === "running" || entry.status === "playing"));
   if (roomNowPlaying && !roomQueue.some((entry) => entry.id === roomNowPlaying?.id)) roomNowPlaying = null;
   broadcastRoomStatus();
   return roomStatus();
 }
 
-function shortTitleFromInput(input: string): string {
-  try {
-    const url = new URL(input);
-    const videoId = url.searchParams.get("v");
-    return videoId ? `YouTube ${videoId}` : url.hostname;
-  } catch {
-    return path.basename(input) || input;
+/** A link's metadata through yt-dlp (the Add box's preview), or null. */
+async function linkMetadata(input: string): Promise<UrlMetadataPreview | null> {
+  if (!input) {
+    return null;
   }
+  try {
+    // Reuse the existing yt-dlp-only runtime stub used by media search so we
+    // don't trigger whisper/separator install probes for a pure metadata
+    // fetch. The placeholder URL keeps `runtimeNeeds` returning ytDlp-only
+    // even when the user's pasted URL is Bilibili.
+    const runtime = await prepareAudioRuntime(ytdlpSearchPlaceholderOptions(), () => {});
+    if (!runtime.python) {
+      return null;
+    }
+    return await prefetchUrlMetadata(input, {
+      env: runtime.env,
+      python: runtime.python
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A pasted link goes on the list under what its address says (the BV id, the YouTube id); the
+ * video's own title replaces that as soon as the platform tells it, unless the row was renamed or
+ * has gone in the meantime.
+ */
+function titleRoomQueueItemFromLink(itemId: string, input: string): void {
+  void fetchLinkTitle(input, { viaYtDlp: async (url) => (await linkMetadata(url))?.title ?? null }).then((title) => {
+    const item = roomQueue.find((entry) => entry.id === itemId);
+    if (!title || !item || !titleIsPlaceholder(item.title, item.input)) {
+      return;
+    }
+    try {
+      commitRoomQueue(roomQueue.map((entry) => (entry.id === itemId ? { ...entry, title } : entry)));
+    } catch {
+      return;
+    }
+    if (roomNowPlaying?.id === itemId) {
+      roomNowPlaying = roomQueue.find((entry) => entry.id === itemId) ?? null;
+    }
+    broadcastRoomStatus();
+  });
 }
 
 function commitRoomQueue(next: RoomQueueItem[]): void {
@@ -1594,9 +2025,34 @@ async function handleWebApiRequest(request: IncomingMessage, response: ServerRes
     }
 
     if (pathname === "/api/room/enqueue") {
-      const body = await readJsonBody<{ token?: string; input?: string; title?: string; requestedBy?: string }>(request);
+      const body = await readJsonBody<{ token?: string; input?: string; title?: string; requestedBy?: string; historyId?: string }>(request);
       assertRoomAccess(request, url, body);
-      sendJson(response, enqueueRoomSong(String(body.input ?? ""), String(body.title ?? ""), String(body.requestedBy ?? "")));
+      // A song from the library is put on the list by Studio itself, never by a phone.
+      const historyId = isLocalRequest(request) && body.historyId ? String(body.historyId) : null;
+      sendJson(response, enqueueRoomSong(String(body.input ?? ""), String(body.title ?? ""), String(body.requestedBy ?? ""), historyId));
+      return;
+    }
+
+    if (pathname === "/api/room/move-item") {
+      const body = await readJsonBody<{ token?: string; itemId?: string; toIndex?: number }>(request);
+      assertRoomAccess(request, url, body);
+      sendJson(response, moveRoomQueueItem(String(body.itemId ?? ""), Number(body.toIndex ?? 0)));
+      return;
+    }
+
+    if (pathname === "/api/room/retry-item") {
+      const body = await readJsonBody<{ token?: string; itemId?: string }>(request);
+      assertRoomAccess(request, url, body);
+      sendJson(response, retryRoomQueueItem(String(body.itemId ?? "")));
+      return;
+    }
+
+    if (pathname === "/api/room/sing-item") {
+      const body = await readJsonBody<{ token?: string; itemId?: string | null }>(request);
+      if (!isLocalRequest(request)) {
+        throw new Error("Only Studio itself says what is being sung.");
+      }
+      sendJson(response, singRoomQueueItem(body.itemId ? String(body.itemId) : null));
       return;
     }
 
@@ -2653,31 +3109,22 @@ function recordingExportArguments(
   musicPath: string,
   vocalPath: string,
   outputPath: string,
-  request: SaveRecordingTakeRequest
+  request: SaveRecordingTakeRequest,
+  liftDb: number
 ): string[] {
   const duration = Math.max(0.1, Math.min(4 * 60 * 60, request.duration));
-  const vocalGain = Math.max(0, Math.min(2, request.vocalGain));
-  const musicGain = Math.max(0, Math.min(2, request.musicGain));
-  const vocalOffsetMs = normalizeVocalOffsetMs(request.vocalOffsetMs);
-  const vocalAlignmentFilter =
-    vocalOffsetMs > 0
-      ? `atrim=start=${(vocalOffsetMs / 1000).toFixed(3)},asetpts=PTS-STARTPTS`
-      : vocalOffsetMs < 0
-        ? `adelay=delays=${Math.abs(vocalOffsetMs)}:all=1`
-        : "anull";
-  const args = [
-    "-y",
-    "-i",
-    musicPath,
-    "-i",
-    vocalPath,
-    "-filter_complex",
-    `[0:a]volume=${musicGain.toFixed(3)}[music];[1:a]${vocalAlignmentFilter},volume=${vocalGain.toFixed(3)}[vocal];[music][vocal]amix=inputs=2:duration=longest:dropout_transition=0,alimiter=limit=0.95[mix]`,
-    "-map",
-    "[mix]",
-    "-t",
-    duration.toFixed(3)
-  ];
+  const { filter, usesImpulse } = recordingMixFilter({
+    vocalGain: request.vocalGain,
+    musicGain: request.musicGain,
+    reverb: normalizeRecordingReverb(request.reverb, 0),
+    vocalOffsetMs: normalizeVocalOffsetMs(request.vocalOffsetMs),
+    liftDb
+  });
+  const args = ["-y", "-i", musicPath, "-i", vocalPath];
+  if (usesImpulse) {
+    args.push("-i", reverbImpulseFile());
+  }
+  args.push("-filter_complex", filter, "-map", "[mix]", "-t", duration.toFixed(3));
   switch (request.exportFormat) {
     case "wav":
       args.push("-c:a", "pcm_s24le");
@@ -2692,6 +3139,75 @@ function recordingExportArguments(
   }
   args.push(outputPath);
   return args;
+}
+
+let reverbImpulsePath: string | null = null;
+
+/** The Room's reverb as a WAV for ffmpeg, written once a run, so a change to the room reaches it. */
+function reverbImpulseFile(): string {
+  if (reverbImpulsePath && existsSync(reverbImpulsePath)) {
+    return reverbImpulsePath;
+  }
+  const folder = path.join(app.getPath("userData"), "reverb");
+  mkdirSync(folder, { recursive: true });
+  const file = path.join(folder, `room-${MIX_SAMPLE_RATE}.wav`);
+  writeFileSync(file, reverbImpulseWav(MIX_SAMPLE_RATE));
+  reverbImpulsePath = file;
+  return file;
+}
+
+const loudnessByFile = new Map<string, number | null>();
+
+/** Integrated loudness (EBU R128) of a file's first audio stream, kept per file, size and time. */
+async function measuredLoudness(ffmpeg: string, filePath: string): Promise<number | null> {
+  let key: string;
+  try {
+    const stats = statSync(filePath);
+    key = `${filePath}\n${stats.size}\n${stats.mtimeMs}`;
+  } catch {
+    return null;
+  }
+  if (loudnessByFile.has(key)) {
+    return loudnessByFile.get(key) ?? null;
+  }
+  const output = await new Promise<string>((resolve) => {
+    const child = spawn(
+      ffmpeg,
+      ["-hide_banner", "-nostats", "-i", filePath, "-map", "0:a:0", "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
+      { stdio: ["ignore", "ignore", "pipe"] }
+    );
+    let text = "";
+    child.stderr.on("data", (buffer: Buffer) => {
+      text = (text + buffer.toString()).slice(-20_000);
+    });
+    child.on("error", () => resolve(""));
+    child.on("close", () => resolve(text));
+  });
+  const value = loudnessFromEbur128(output);
+  loudnessByFile.set(key, value);
+  return value;
+}
+
+/** Mixes a take with the music; gives the lift the take got to meet the music (`vocalLevelDb`). */
+async function renderRecordingMix(
+  ffmpeg: string,
+  musicPath: string,
+  vocalPath: string,
+  outputPath: string,
+  request: SaveRecordingTakeRequest
+): Promise<number> {
+  const [takeLoudness, musicLoudness] = await Promise.all([
+    measuredLoudness(ffmpeg, vocalPath),
+    measuredLoudness(ffmpeg, musicPath)
+  ]);
+  const liftDb = vocalLiftDb(takeLoudness, musicLoudness);
+  await runRuntimeCommand(
+    ffmpeg,
+    recordingExportArguments(musicPath, vocalPath, outputPath, request, liftDb),
+    process.env,
+    () => {}
+  );
+  return liftDb;
 }
 
 function normalizeVocalOffsetMs(value: unknown): number {
@@ -2786,17 +3302,13 @@ async function saveRecordingTake(request: SaveRecordingTakeRequest): Promise<Rec
 
   let mixExport: RecordingExport | null = null;
   let warning: string | null = null;
+  let vocalLevelDb: number | undefined;
   const musicPath = selectRecordingMusicPath(source, request.preferBackingTrack);
   if (musicPath) {
     const extension = request.exportFormat === "m4a" ? "m4a" : request.exportFormat;
     const mixPath = path.join(exportsDir, `take-${String(takeNumber).padStart(2, "0")}-mix.${extension}`);
     try {
-      await runRuntimeCommand(
-        ffmpeg,
-        recordingExportArguments(musicPath, rawTakePath, mixPath, request),
-        process.env,
-        () => {}
-      );
+      vocalLevelDb = await renderRecordingMix(ffmpeg, musicPath, rawTakePath, mixPath, request);
       mixExport = {
         id: `export:${randomUUID()}`,
         recordingPackageId,
@@ -2826,6 +3338,8 @@ async function saveRecordingTake(request: SaveRecordingTakeRequest): Promise<Rec
       activeTakeId: take.id,
       vocalGain: Math.max(0, Math.min(2, request.vocalGain)),
       musicGain: Math.max(0, Math.min(2, request.musicGain)),
+      reverb: normalizeRecordingReverb(request.reverb, 0),
+      vocalLevelDb,
       vocalOffsetMs,
       preferBackingTrack: request.preferBackingTrack,
       exportFormat: request.exportFormat
@@ -2861,6 +3375,7 @@ async function calibrateRecording(
     recordingPackageId: recording.id,
     vocalGain: recording.mix.vocalGain,
     musicGain: recording.mix.musicGain,
+    reverb: recording.mix.reverb,
     vocalOffsetMs: normalizeVocalOffsetMs(request?.vocalOffsetMs),
     preferBackingTrack: recording.mix.preferBackingTrack,
     exportFormat: recording.mix.exportFormat
@@ -2870,6 +3385,12 @@ async function calibrateRecording(
 function normalizeRecordingGain(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.max(0, Math.min(2, value))
+    : fallback;
+}
+
+function normalizeRecordingReverb(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.min(1, value))
     : fallback;
 }
 
@@ -2955,6 +3476,7 @@ async function updateRecordingMix(
 
   const vocalGain = normalizeRecordingGain(request?.vocalGain, recording.mix.vocalGain);
   const musicGain = normalizeRecordingGain(request?.musicGain, recording.mix.musicGain);
+  const reverb = normalizeRecordingReverb(request?.reverb, recording.mix.reverb ?? 0);
   const vocalOffsetMs = normalizeVocalOffsetMs(request?.vocalOffsetMs);
   const exportFormat = normalizeRecordingExportFormat(request?.exportFormat);
   const extension = exportFormat === "m4a" ? "m4a" : exportFormat;
@@ -2976,17 +3498,13 @@ async function updateRecordingMix(
     deviceLabel: take.deviceLabel,
     vocalGain,
     musicGain,
+    reverb,
     vocalOffsetMs,
     preferBackingTrack,
     exportFormat
   };
 
-  await runRuntimeCommand(
-    ffmpeg,
-    recordingExportArguments(musicPath, take.path, remixedPath, renderRequest),
-    process.env,
-    () => {}
-  );
+  const vocalLevelDb = await renderRecordingMix(ffmpeg, musicPath, take.path, remixedPath, renderRequest);
 
   const updatedExport: RecordingExport = {
     id: `export:${randomUUID()}`,
@@ -3004,6 +3522,8 @@ async function updateRecordingMix(
       ...recording.mix,
       vocalGain,
       musicGain,
+      reverb,
+      vocalLevelDb,
       vocalOffsetMs,
       preferBackingTrack,
       exportFormat
@@ -3581,10 +4101,30 @@ function uniquePaths(values: string[]): string[] {
   return [...seen];
 }
 
-function buildCommandPreview(options: JobOptions, runtime?: PreparedRuntime): CommandPreview {
+/**
+ * A cookies file from the browser profile chosen for the job's site (`profileSignIn.ts`), read right
+ * before the job so it carries the session the browser holds now; removed when the job ends. Only
+ * when the job names no cookies or browser itself. `null` when no profile is chosen or it is not
+ * signed in; the job then goes as before (the separate sign-in's file, or none).
+ */
+async function jobProfileCookies(options: JobOptions, jobId: string, log: RuntimeLog): Promise<string | null> {
+  if (options.cookies.trim() || options.browser.trim()) return null;
+  const site: AccountSite | null = isYoutubeUrl(options.input) ? "youtube" : isBilibiliUrl(options.input) ? "bilibili" : null;
+  if (!site || !chosenProfile(app.getPath("userData"), site)) return null;
+  try {
+    const file = await profileCookieFile(app.getPath("userData"), site, `job-${jobId}`);
+    log(file ? "[sign-in] Signed in with the chosen browser profile.\n" : "[sign-in] The chosen browser profile is not signed in; going without an account.\n");
+    return file;
+  } catch (error) {
+    log(`[sign-in] Could not read the chosen browser profile: ${error instanceof Error ? error.message : String(error)}\n`);
+    return null;
+  }
+}
+
+function buildCommandPreview(options: JobOptions, runtime?: PreparedRuntime, profileCookies: string | null = null): CommandPreview {
   const invocation = audioSubtitlesInvocation(runtime);
   const command = invocation.command;
-  const args = [...invocation.argsPrefix, ...buildAudioSubtitlesArgs(withAutomaticLocalFallback(options))];
+  const args = [...invocation.argsPrefix, ...buildAudioSubtitlesArgs(withAutomaticLocalFallback(options), profileCookies)];
   return {
     command,
     args,
@@ -4388,7 +4928,7 @@ function pickWordEngine(_model: string): "faster_whisper" {
   return "faster_whisper";
 }
 
-function buildAudioSubtitlesArgs(options: JobOptions): string[] {
+function buildAudioSubtitlesArgs(options: JobOptions, profileCookies: string | null = null): string[] {
   const input = normalizeMediaInput(options.input.trim());
   if (!input) {
     throw new Error("Input is required.");
@@ -4405,7 +4945,8 @@ function buildAudioSubtitlesArgs(options: JobOptions): string[] {
   // accept `youtube`) and current runtimes (where it aliases `platform`).
   const cliSubtitleSource = options.subtitleSource === "platform" ? "youtube" : options.subtitleSource;
   args.push("--subtitle-source", cliSubtitleSource);
-  const modelArg = options.model || "small";
+  const lyricsModel = lyricsModelArgs(options.model);
+  const modelArg = lyricsModel.whisper;
   args.push("--model", modelArg);
   args.push("--formats", formats.join(","));
   // Desktop jobs prioritize responsiveness while preserving word timing.
@@ -4422,6 +4963,22 @@ function buildAudioSubtitlesArgs(options: JobOptions): string[] {
   }
   if (options.cookies.trim()) {
     args.push("--cookies", options.cookies.trim());
+  } else if (!options.browser.trim() && profileCookies) {
+    // Signed in with a profile of the person's own browser, read for this job (jobProfileCookies).
+    args.push("--cookies", profileCookies);
+  } else if (!options.browser.trim() && isYoutubeUrl(input)) {
+    // Signed in to YouTube in Studio: the job goes out as that account. Only the job; searches
+    // and previews stay signed out, so the account is used as little as possible.
+    const signedIn = youtubeCookieFile(app.getPath("userData"));
+    if (signedIn) {
+      args.push("--cookies", signedIn);
+    }
+  } else if (!options.browser.trim() && isBilibiliUrl(input)) {
+    // Signed in to Bilibili in Studio: videos that only signed-in viewers may watch come through too.
+    const signedIn = bilibiliCookieFile(app.getPath("userData"));
+    if (signedIn) {
+      args.push("--cookies", signedIn);
+    }
   }
   if (options.localFallback) {
     args.push("--local-fallback");
@@ -4444,8 +5001,10 @@ function buildAudioSubtitlesArgs(options: JobOptions): string[] {
       // as before, which is fine when network access is available).
       // "Keep backing vocals" names its own model. When that model is not
       // in the folder the job runs with the usual one: nothing is fetched.
-      const preferred =
-        (options.keepBackingVocals ? keepBackingModelIn(modelDir) : null) ?? pickPreferredSeparatorModel(modelDir);
+      // A job that does not say (the Add page and phone requests no longer
+      // do) follows Settings.
+      const keepBacking = options.keepBackingVocals ?? userSettings.keepBackingVocals;
+      const preferred = (keepBacking ? keepBackingModelIn(modelDir) : null) ?? pickPreferredSeparatorModel(modelDir);
       if (preferred) {
         args.push("--separator-model", preferred);
       }
@@ -4475,6 +5034,11 @@ function buildAudioSubtitlesArgs(options: JobOptions): string[] {
     // Only reached for a song whose words were recognised from the audio; the script asks the
     // catalogue then and keeps the recognised lyrics when nothing there fits the recording.
     args.push("--lyrics-catalogue", "lrclib");
+  }
+  if (options.workflowMode === "karaoke" && lyricsModel.textModel) {
+    // Qwen3-ASR writes the words again where neither the video's captions nor the catalogue gave
+    // them, laid over Whisper's times; line timing only, so karaoke jobs alone.
+    args.push("--lyrics-text-model", lyricsModel.textModel);
   }
 
   args.push(input);

@@ -2,9 +2,9 @@
   "button": "Settings",
   "eyebrow": "Preferences",
   "title": "Settings",
+  "close": "Close",
   "appearance": {
     "title": "Appearance",
-    "description": "Pick light/dark mode and one of four industrial color palettes. Each palette retints the whole Studio shell.",
     "modeLabel": "Theme mode",
     "accentLabel": "Color palette",
     "modes": {
@@ -29,27 +29,26 @@
     }
   },
   "language": {
-    "title": "Language",
-    "description": "Switch the desktop UI between English and Chinese. CLI output remains English."
+    "title": "Language"
   },
   "hf": {
     "title": "HuggingFace token",
-    "description": "Optional. Speeds up model downloads (audio-separator, faster-whisper) and avoids 429 rate limits when the desktop pulls models for the first time. Stored locally; injected as HF_TOKEN env var into CLI subprocesses.",
+    "description": "For when model downloads are rate-limited.",
     "fieldLabel": "Token",
     "placeholder": "hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     "currentToken": "Current: {{preview}}",
-    "notSet": "No token set — anonymous downloads are rate-limited.",
+    "notSet": "Not set.",
     "save": "Save",
     "clear": "Clear",
     "helpLink": "Get a token from huggingface.co"
   },
   "endpoint": {
     "title": "HuggingFace mirror",
-    "description": "Optional. Routes every HuggingFace download through a mirror host. Use https://hf-mirror.com if huggingface.co is unreachable on your network.",
+    "description": "A mirror, for when huggingface.co cannot be reached.",
     "fieldLabel": "Endpoint URL",
     "placeholder": "https://hf-mirror.com",
     "current": "Routing through: {{endpoint}}",
-    "notSet": "Using default huggingface.co.",
+    "notSet": "Using huggingface.co.",
     "save": "Save",
     "clear": "Reset",
     "useChinaMirror": "Use China mirror",
@@ -57,35 +56,54 @@
   },
   "separator": {
     "title": "Backing creation models folder",
-    "description": "Optional. Reuse pre-downloaded audio-separator models (.onnx / .pth / .ckpt) instead of fetching from HuggingFace. Auto-linked from Ultimate Vocal Remover when installed; you can also point this at any folder.",
+    "description": "Separation models already on this Mac (such as UVR's).",
     "fieldLabel": "Folder path",
     "placeholder": "/path/to/separator/models",
     "current": "Using: {{dir}}",
-    "notSet": "Using audio-separator's default cache (downloads from HuggingFace on first use).",
+    "notSet": "Using audio-separator's default cache.",
     "browse": "Browse…",
     "save": "Save",
     "clear": "Reset",
     "redetectUvr": "Re-detect UVR",
     "redetecting": "Detecting…",
     "autoBadge": "Auto-linked from UVR ({{count}})",
-    "autoBody": "Linked {{count}} model file(s) from your Ultimate Vocal Remover install. The desktop will pass {{model}} to audio-separator so the run stays offline.",
+    "autoBody": "Using {{model}}.",
     "helpLink": "About Ultimate Vocal Remover"
   },
   "searchSources": {
     "title": "Search sources",
-    "description": "The video sites a song search asks. YouTube is usually unreachable in mainland China, so Bilibili alone is the default there.",
     "keepOne": "Keep at least one source"
+  },
+  "youtubeAccount": {
+    "title": "YouTube account",
+    "description": "YouTube sometimes wants an account before it hands over a video. Used only for downloads; YouTube may restrict accounts used this way.",
+    "signedIn": "Signed in",
+    "signedOut": "Not signed in",
+    "signingIn": "Signing in in {{browser}}…",
+    "signIn": "Sign in",
+    "signOut": "Sign out",
+    "noBrowser": "Signing in takes Chrome, Edge or Brave; none was found on this computer",
+    "cancel": "Cancel"
+  },
+  "bilibiliAccount": {
+    "title": "Bilibili account",
+    "description": "Signed in, videos only signed-in viewers may watch can be made into songs too.",
+    "signedIn": "Signed in",
+    "signedInAs": "Signed in as {{name}}",
+    "signedOut": "Not signed in",
+    "signingIn": "Signing in…",
+    "signIn": "Sign in",
+    "signOut": "Sign out"
   },
   "lyricsCatalogue": {
     "title": "Lyrics catalogue",
-    "description": "Lyrics are recognised from the audio and often have wrong words. When this is on, the song is looked up by name and artist in a public catalogue of synced lyrics (LRCLIB); its lyrics are used only when they fit this recording, otherwise the recognised ones stay. The catalogue learns which song you made.",
+    "description": "Look the song up in a public lyrics catalogue (LRCLIB) and use its words when they match.",
     "on": "Look up",
     "off": "Don't"
   },
   "tv": {
     "title": "TV",
     "loginTitle": "Background",
-    "description": "VocalFlow on the TV finds and requests songs through the song server on this Mac.",
     "server": "Song server",
     "serverOn": "Running",
     "serverOnAuto": "Running, starts by itself at login",
@@ -99,7 +117,7 @@
     "serverOffHint": "The song server is off, so the TV will say it cannot find the Mac.",
     "tvOffHint": "Open VocalFlow on the TV and check that the TV and this Mac are on the same Wi-Fi.",
     "login": "Open Studio when I log in to this Mac",
-    "loginDescription": "New songs requested on the TV are made by Studio. After the Mac restarts they fail until Studio is open.",
+    "loginDescription": "Studio makes the new songs asked for on the TV, so it must be open after the Mac restarts.",
     "ago": {
       "seconds": "{{count}} s ago",
       "minutes": "{{count}} min ago",
@@ -108,7 +126,6 @@
   },
   "storage": {
     "title": "Space",
-    "description": "What the library and the TV's caches take on this Mac.",
     "library": "Library",
     "mvCache": "Saved MVs",
     "copies": "Video copies for the TV",
@@ -116,9 +133,77 @@
     "ofLimit": "{{used}} of {{limit}}",
     "songs_one": "{{count}} song",
     "songs_other": "{{count}} songs",
-    "mvLimit": "How much room online MVs played on the TV may keep. One is about 60 MB; the least recently played go first.",
+    "mvLimit": "MV cache limit",
     "mvOff": "None",
     "clear": "Empty the TV cache ({{size}})",
-    "clearNote": "The library stays. These songs are prepared again when next played."
+    "clearNote": "The library stays."
+  },
+  "lyricsModel": {
+    "title": "Lyrics recognition",
+    "bundled": "Built in",
+    "downloaded": "Downloaded",
+    "download": "Download {{size}}",
+    "downloading": "Downloading {{percent}}%",
+    "cancel": "Cancel",
+    "failed": "The download did not finish: {{reason}}. Press again to go on; from mainland China, set a Hugging Face mirror under Advanced.",
+    "models": {
+      "small": {
+        "label": "Standard",
+        "note": "Comes with the app; about half a minute a song."
+      },
+      "medium": {
+        "label": "More accurate",
+        "note": "About a fifth fewer wrong words, two to three times slower."
+      },
+      "qwen3-asr": {
+        "label": "Most accurate",
+        "note": "Far fewer wrong words in Chinese songs, somewhat fewer in English; about 15 s more a song."
+      }
+    }
+  },
+  "setupAgain": {
+    "title": "First-run setup",
+    "action": "Go through it again"
+  },
+  "browserProfile": {
+    "lastUsed": "Used last",
+    "use": "Use this profile",
+    "change": "Choose another profile",
+    "useBrowser": "Use my browser's account",
+    "separate": "Sign in in a separate window",
+    "using": "Using the “{{name}}” profile of {{browser}}.",
+    "signedIn": "Signed in through “{{name}}” in {{browser}}",
+    "notSignedIn": "“{{name}}” is not signed in to {{site}}.",
+    "signIn": "Sign in to {{site}} in {{browser}}",
+    "signingIn": "{{site}}'s sign-in is open in the “{{name}}” profile of {{browser}}; sign in there. This goes on by itself once you have (it takes {{browser}} about half a minute to save a sign-in).",
+    "waiting": "Waiting for you to sign in in “{{name}}” in {{browser}}…",
+    "reopen": "Open the sign-in page again",
+    "stopWaiting": "Stop waiting",
+    "denied": "To use your {{browser}} account, macOS must first let VocalFlow Studio read it: turn VocalFlow Studio on under Full Disk Access, then quit and reopen Studio when macOS asks.",
+    "deniedShort": "macOS does not yet let Studio read {{browser}}'s profiles",
+    "unreadable": "Studio could not read the {{site}} sign-in in “{{name}}”: {{browser}} locks it with the “Safe Storage” item in your keychain, and macOS did not let Studio use it. Press Read again; when macOS asks, type your login password and choose Always Allow.",
+    "unreadableShort": "Can't read the sign-in in “{{name}}”",
+    "readAgain": "Read again",
+    "openSettings": "Open System Settings",
+    "recheck": "Look again",
+    "gone": "That profile is no longer here.",
+    "finding": "Looking for your browser's profiles…",
+    "pickNote": {
+      "youtube": "Pick the profile you watch YouTube in. On a Mac, the first read makes macOS ask about the “Safe Storage” item in your keychain: type your login password and choose Always Allow.",
+      "bilibili": "Pick the profile you watch Bilibili in. On a Mac, the first read makes macOS ask about the “Safe Storage” item in your keychain: type your login password and choose Always Allow."
+    },
+    "stop": "Stop using it",
+    "cancel": "Cancel",
+    "label": "Profiles of {{browser}}",
+    "none": "No Chrome, Edge or Brave profile was found on this computer."
+  },
+  "separation": {
+    "title": "Backing track",
+    "remove": "Remove all vocals",
+    "keep": "Keep harmonies",
+    "note": "Keep harmonies removes only the lead voice and leaves backing vocals in; much slower, about 5 minutes for a 4-minute song. The model is built in."
+  },
+  "advanced": {
+    "title": "Advanced"
   }
 }

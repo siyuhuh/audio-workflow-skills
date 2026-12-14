@@ -32,12 +32,10 @@
     "logsPlaceholder": "Logs will stream here while a job is running.",
     "fields": {
       "subtitleSource": "Subtitle source",
-      "whisperModel": "Whisper model",
       "platformLanguages": "Platform subtitle languages",
       "browserCookies": "Browser cookies",
       "cookiesFile": "cookies.txt",
       "vocalSplit": "Create backing",
-      "keepBackingVocals": "Keep backing vocals (much slower)",
       "localFallback": "Local fallback",
       "keepRawVtt": "Keep raw VTT",
       "playableAudioAuto": "Playable audio auto",
@@ -115,6 +113,22 @@
     "write": "Write",
     "preview": "Preview"
   },
+  "queue": {
+    "add": "Request",
+    "making": "Being prepared",
+    "inQueue": "Requested",
+    "already": "Already requested",
+    "added": "Requested: {{title}}",
+    "thisSong": "this song",
+    "position": "Number {{count}}; ready to sing once prepared",
+    "failed": "Could not request it",
+    "next": "Next ({{count}})",
+    "remove": "Take “{{title}}” off the queue",
+    "positionReady": "Number {{count}}",
+    "ready": "“{{title}}” is ready",
+    "readyPlace": "Number {{count}} in Requests",
+    "singNow": "Sing now"
+  },
   "room": {
     "processing": "Processing {{title}}",
     "processed": "Room request processed.",
@@ -144,7 +158,7 @@
     },
     "authRequired": {
       "title": "Sign-in required",
-      "body": "The site requested sign-in or verification. Check access in your browser first. You can also import a local file you are authorized to use. Cookies are sensitive credentials; do not share them in logs or support messages."
+      "body": "The site wants you signed in for this video. For YouTube, press “Sign in to YouTube” and sign in once in the window that opens; later YouTube songs use that sign-in, which stays on this computer."
     },
     "sourceBlocked": {
       "title": "The site rejected the download",
@@ -205,7 +219,8 @@
       "copyLog": "Copy log",
       "openHfTokenSettings": "Add HF token",
       "openSeparatorModelDirSettings": "Use local models",
-      "dismiss": "Dismiss"
+      "dismiss": "Dismiss",
+      "signInYoutube": "Sign in to YouTube"
     },
     "copySuccess": {
       "command": "Setup command copied",
@@ -256,5 +271,14 @@
     "originYoutube": "YouTube",
     "originBilibili": "Bilibili",
     "originUrl": "URL"
+  },
+  "youtubeSignIn": {
+    "retrying": "Signed in to YouTube; making the song again",
+    "done": "Signed in to YouTube. Make the song again to use it",
+    "noBrowser": "Signing in to YouTube takes Chrome, Edge or Brave (Google does not let windows inside an app sign in); none was found on this computer",
+    "profileDenied": "macOS does not yet let VocalFlow Studio read {{browser}}'s profiles. System Settings is open: turn VocalFlow Studio on under Full Disk Access.",
+    "profileBlocked": "This song already went out with the YouTube sign-in of “{{name}}” in {{browser}}, and YouTube still refused. Choose another profile in Settings, or try again later.",
+    "profileUnreadable": "Studio could not read the YouTube sign-in in “{{name}}” in {{browser}}, so this song went out without it. Reading it again: when macOS asks, type your login password and choose Always Allow.",
+    "inProfile": "Sign in to YouTube in “{{name}}” in {{browser}}; this song starts again once you have."
   }
 }

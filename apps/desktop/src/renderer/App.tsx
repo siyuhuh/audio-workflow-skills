@@ -1,4 +1,4 @@
-import { coverImageUrl } from "./lib/coverImage";
+import { coverImageUrl, mediaIdOf } from "./lib/coverImage";
 import { type CSSProperties, type DragEvent, type RefObject, type SyntheticEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import QRCode from "qrcode";
@@ -34,13 +34,17 @@ import type {
   JobProgressStage,
   MediaSearchSource,
   StorageStatus,
-  TvLinkStatus
+  TvLinkStatus,
+  YoutubeSignInStatus
 } from "../shared/types";
-import { MEDIA_SEARCH_SOURCES, normalizeHomeLook } from "../shared/types";
+import { MEDIA_SEARCH_SOURCES, STUDIO_REQUESTER, normalizeHomeLook } from "../shared/types";
+import { requestStateText } from "./lib/requests";
 import { normalizeSearchSources } from "../shared/mediaSearch";
 import type { JobErrorReason } from "../shared/job-events";
 import { hydrateLocaleFromHost, setAppLocale } from "./i18n";
 import { motionDuration, motionEase } from "./lib/motion";
+import { activeMicName, DEFAULT_REVERB, micLevelsFor, saveMicLevels } from "./lib/micLevels";
+import { REVERB_LOW_CUT_HZ, REVERB_WET, reverbImpulse } from "../shared/reverb";
 import {
   clientHistoryPackageKey,
   derivePackageStats,
@@ -60,10 +64,13 @@ import {
   type TimedWord,
   formatClock,
   inferTimedWords,
+  parseLrcCues,
   shouldUseCompactWordSpacing,
+  withLineEnds,
   withTimedWords,
   wordProgressForTime
 } from "./lib/lyrics";
+import type { VoicePauses } from "../shared/voicePauses";
 import { StageChain, type StageProgress } from "./components/StageChain";
 import { LiveJobStatus } from "./components/LiveJobStatus";
 import { HeaderJobStatusPill } from "./components/HeaderJobStatusPill";
@@ -84,6 +91,7 @@ import {
   SHORT_CLIP_MAX_SEC
 } from "./lib/captureInput";
 import { SettingsPanel, HF_TOKEN_FIELD_ID, SEPARATOR_MODEL_DIR_FIELD_ID } from "./components/SettingsPanel";
+import { SETUP_VERSION, SetupGuide, setupAvailable } from "./components/SetupGuide";
 import { PackageBadges } from "./components/PackageBadges";
 import { RecordStack, type RecordStackItem } from "./components/visual/RecordStack";
 import { RecordRow } from "./components/visual/RecordRow";
@@ -104,6 +112,7 @@ import { Field } from "./components/ui/Field";
 import { Checkbox } from "./components/ui/Checkbox";
 import { SegmentedControl } from "./components/ui/SegmentedControl";
 import { Icon } from "./components/ui/Icon";
+import { libraryMatches } from "./lib/librarySearch";
 
 /** What is unusual about a song, for the dim words on its record's edge; empty for an ordinary one. */
 function recordNote(entry: SavedJobHistory, t: (key: string) => string): string {
@@ -151,6 +160,8 @@ interface PlaybackController {
   previewRef: RefObject<HTMLVideoElement | null>;
   mediaUrl: string;
   previewUrl: string;
+  /** The MV's own state: none, loading until its first picture, ready, or failed. */
+  previewState: "none" | "loading" | "ready" | "failed";
   mediaStatus: string;
   previewStatus: string;
   currentTime: number;
@@ -175,6 +186,8 @@ interface PlaybackController {
   onEnded: () => void;
   onSeeking: (event: SyntheticEvent<HTMLMediaElement>) => void;
   onSeeked: (event: SyntheticEvent<HTMLMediaElement>) => void;
+  onPreviewReady: () => void;
+  onPreviewError: () => void;
 }
 
 const allFormats: OutputFormat[] = ["lrc", "srt", "vtt", "txt", "json", "ass"];
@@ -205,13 +218,19 @@ const ARTIST_SONGS_SHOWN = 24;
 /** The main process stops at this page of a search. */
 const SEARCH_MAX_PAGE = 5;
 
+/**
+ * Where the Add page's "keep backing vocals" checkbox kept its choice before it moved to Settings
+ * (2026-12-14). Read once, carried over into Settings, then removed.
+ */
 const KEEP_BACKING_STORAGE_KEY = "vocalflow:keep-backing-vocals";
 
-function rememberedKeepBacking(): boolean {
+function takeRememberedKeepBacking(): boolean | null {
   try {
-    return window.localStorage.getItem(KEEP_BACKING_STORAGE_KEY) === "1";
+    const value = window.localStorage.getItem(KEEP_BACKING_STORAGE_KEY);
+    window.localStorage.removeItem(KEEP_BACKING_STORAGE_KEY);
+    return value === null ? null : value === "1";
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -225,7 +244,8 @@ const defaultOptions: JobOptions = {
   saveAudio: false,
   keepPlatformSubs: false,
   simplifiedChinese: true,
-  model: "small",
+  // Empty: Studio uses the model chosen in Settings → Lyrics recognition.
+  model: "",
   language: "",
   subLangs: "",
   browser: "",
@@ -312,7 +332,12 @@ function createHttpAudioWorkflowApi(): AudioWorkflowApi {
             : null,
         searchSources: normalizeSearchSources(parsed.searchSources, MEDIA_SEARCH_SOURCES),
         homeLook: normalizeHomeLook(parsed.homeLook),
-        lyricsCatalogue: parsed.lyricsCatalogue !== false
+        lyricsCatalogue: parsed.lyricsCatalogue !== false,
+        keepBackingVocals: parsed.keepBackingVocals === true,
+        // A browser cannot fetch models; the page served by Studio uses Studio's own choice.
+        lyricsModel: "qwen3-asr",
+        // A browser never shows the first-run setup (it cannot sign in or fetch models).
+        setupVersion: 0
       };
     } catch {
       return {
@@ -324,7 +349,10 @@ function createHttpAudioWorkflowApi(): AudioWorkflowApi {
         separatorModelDir: null,
         searchSources: [...MEDIA_SEARCH_SOURCES],
         homeLook: "pile",
-        lyricsCatalogue: true
+        lyricsCatalogue: true,
+        keepBackingVocals: false,
+        lyricsModel: "qwen3-asr",
+        setupVersion: 0
       };
     }
   };
@@ -381,7 +409,10 @@ function createHttpAudioWorkflowApi(): AudioWorkflowApi {
     tvLinkStatus: () => getJson<TvLinkStatus>(baseUrl, "/api/tv-link"),
     storageStatus: () => getJson<StorageStatus>(baseUrl, "/api/storage"),
     getRoomStatus: () => getJson<RoomStatus>(baseUrl, "/api/room/status"),
-    enqueueRoomSong: (input, title, requestedBy) => postJson<RoomStatus>(baseUrl, "/api/room/enqueue", { input, title, requestedBy }),
+    enqueueRoomSong: (input, title, requestedBy, historyId) => postJson<RoomStatus>(baseUrl, "/api/room/enqueue", { input, title, requestedBy, historyId }),
+    moveRoomQueueItem: (itemId, toIndex) => postJson<RoomStatus>(baseUrl, "/api/room/move-item", { itemId, toIndex }),
+    retryRoomQueueItem: (itemId) => postJson<RoomStatus>(baseUrl, "/api/room/retry-item", { itemId }),
+    singRoomQueueItem: (itemId) => postJson<RoomStatus>(baseUrl, "/api/room/sing-item", { itemId }),
     startRoomQueueItem: (itemId) => postJson<RoomStatus>(baseUrl, "/api/room/start-item", { itemId }),
     finishRoomQueueItem: (itemId, status, resultHistoryId, error) =>
       postJson<RoomStatus>(baseUrl, "/api/room/finish-item", { itemId, status, resultHistoryId, error }),
@@ -425,28 +456,37 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export default function App() {
   const { t, i18n } = useTranslation();
   const liveJob = useActiveJobStream();
+  /** How far the song being made has got (0..1), when the job says. */
+  const makingProgress = liveJob && (liveJob.status === "running" || liveJob.status === "queued") && liveJob.progress >= 0 ? liveJob.progress : null;
   const currentLocale = (i18n.resolvedLanguage ?? i18n.language ?? "en") as AppLocale;
   const [themeMode, setThemeMode] = useState<ThemeMode>("light");
   const [accentColor, setAccentColor] = useState<AccentColor>("ink");
   const [systemPrefersDark, setSystemPrefersDark] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The first-run setup: opened once the settings say it was never gone through (and only in the app).
+  const [setupOpen, setSetupOpen] = useState(false);
   const [hfToken, setHfToken] = useState<string | null>(null);
   const [hfEndpoint, setHfEndpoint] = useState<string | null>(null);
   const [separatorModelDir, setSeparatorModelDir] = useState<string | null>(null);
   const [uvrDetection, setUvrDetection] = useState<UvrDetectionResult | null>(null);
-  const [options, setOptions] = useState<JobOptions>(() => ({
-    ...defaultOptions,
-    keepBackingVocals: rememberedKeepBacking()
-  }));
+  // `keepBackingVocals` is not set here: a job that does not say follows Settings.
+  const [options, setOptions] = useState<JobOptions>(() => ({ ...defaultOptions }));
   const [preview, setPreview] = useState<CommandPreview | null>(null);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [history, setHistory] = useState<SavedJobHistory[]>([]);
+  // Read by work that ends long after it started (a song made from the queue), which must see the
+  // library as it is then, the new song included.
+  const historyRef = useRef(history);
+  historyRef.current = history;
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
   const [logs, setLogs] = useState("");
   const logsRef = useRef("");
   const [statusMessage, setStatusMessage] = useState<string>(() => t("common:status.ready"));
   const [appScene, setAppScene] = useState<AppScene>("workspace");
+  // Read when a job ends, which may be long after it started: a job never takes the singer out of the Room.
+  const appSceneRef = useRef(appScene);
+  appSceneRef.current = appScene;
   const [reviewTab, setReviewTab] = useState<ReviewTab>("karaoke");
   const [trackRole, setTrackRole] = useState<TrackRole>("backing");
   const [selectedSubtitlePath, setSelectedSubtitlePath] = useState("");
@@ -482,6 +522,7 @@ export default function App() {
   const searchSeqRef = useRef(0);
   const [searchSources, setSearchSources] = useState<MediaSearchSource[]>([...MEDIA_SEARCH_SOURCES]);
   const [lyricsCatalogue, setLyricsCatalogue] = useState(true);
+  const [keepBackingVocals, setKeepBackingVocals] = useState(false);
   const [homeLook, setHomeLook] = useState<HomeLook>("pile");
   const [roomStatus, setRoomStatus] = useState<RoomStatus | null>(null);
   const [roomMessage, setRoomMessage] = useState("");
@@ -503,7 +544,7 @@ export default function App() {
   const progressStagesRef = useRef(progressStages);
   progressStagesRef.current = progressStages;
   const failedEventJobIdsRef = useRef<Set<string>>(new Set());
-  const runJobRef = useRef<((overrides?: Partial<JobOptions>) => Promise<JobResult | null>) | null>(null);
+  const runJobRef = useRef<((overrides?: Partial<JobOptions>, mode?: RunJobMode) => Promise<JobResult | null>) | null>(null);
 
   const activeJob = useMemo(
     () => (activeJobId ? jobs.find((job) => job.id === activeJobId) ?? null : selectedHistoryId ? null : jobs[0] ?? null),
@@ -524,12 +565,16 @@ export default function App() {
   const trackAssets = useMemo(() => buildTrackAssets(playbackAssets), [playbackAssets]);
   const playbackBundle = useMemo(() => activeReview?.playbackBundle ?? null, [activeReview]);
   const packageVideoPath = useMemo(() => packageVideoPathForReview(activeReview), [activeReview]);
-  // Online MV stage backdrop: when the package has no local video but came
-  // from a URL, resolve a direct stream URL on room entry so the muted MV
-  // can play over the backing-stem audio. Resolved URLs expire after a few
-  // hours, so this is per-session state and never persisted.
+  // Online MV stage backdrop: when the package has no local video but came from a URL, the Room
+  // asks for an address on entry so the muted MV can play over the song: the song server's on
+  // this Mac first (an MV it saved, or its one lookup for the TV and Studio), else a stream URL
+  // of Studio's own (yt-dlp -g). Addresses run out after a few hours, so this is never kept. An MV
+  // that fails to play is asked for again, twice at most for one song.
   const [onlineMvUrl, setOnlineMvUrl] = useState("");
   const onlineMvSourceUrl = playbackBundle?.sourceUrl ?? null;
+  const onlineMvMediaId = useMemo(() => (activeReview ? mediaIdOf(activeReview) : null), [activeReview]);
+  const [onlineMvTries, setOnlineMvTries] = useState<{ source: string | null; count: number }>({ source: null, count: 0 });
+  const onlineMvTry = onlineMvTries.source === onlineMvSourceUrl ? onlineMvTries.count : 0;
   useEffect(() => {
     let ignore = false;
     setOnlineMvUrl("");
@@ -537,7 +582,7 @@ export default function App() {
       return;
     }
     audioWorkflow
-      .resolveStreamUrl(onlineMvSourceUrl)
+      .resolveStreamUrl(onlineMvSourceUrl, onlineMvMediaId ?? undefined)
       .then((url) => {
         if (!ignore && url) {
           setOnlineMvUrl(url);
@@ -547,20 +592,83 @@ export default function App() {
     return () => {
       ignore = true;
     };
-  }, [appScene, onlineMvSourceUrl, packageVideoPath]);
+  }, [appScene, onlineMvSourceUrl, onlineMvMediaId, packageVideoPath, onlineMvTry]);
   const previewVideoPath =
     packageVideoPath && packageVideoPath !== selectedMediaPath ? packageVideoPath : onlineMvUrl || null;
-  const playbackController = usePlaybackController(selectedMediaPath, previewVideoPath);
+  const playbackController = usePlaybackController(selectedMediaPath, previewVideoPath, activeReview?.id ?? null);
+  // An online MV that stops playing (most often its address ran out, or the song server restarted)
+  // is asked for again; the song server then looks it up anew.
+  const onlineMvFailed = Boolean(onlineMvUrl) && playbackController.previewState === "failed";
+  useEffect(() => {
+    if (onlineMvFailed && onlineMvTry < 2) {
+      setOnlineMvTries({ source: onlineMvSourceUrl, count: onlineMvTry + 1 });
+    }
+  }, [onlineMvFailed, onlineMvTry, onlineMvSourceUrl]);
   const microphoneMonitor = useMicrophoneMonitor();
+  // The song's volume and the monitor's gain follow the microphone in use (lib/micLevels.ts).
+  // The effect that keeps them comes before the one that applies them: in the render where the
+  // microphone changes, the levels on hand still belong to the one before, so they must not be
+  // kept under the new name.
+  const micName = useMemo(
+    () => activeMicName(microphoneMonitor.devices, microphoneMonitor.selectedDeviceId),
+    [microphoneMonitor.devices, microphoneMonitor.selectedDeviceId]
+  );
+  const micLevelsOwnerRef = useRef<string | null>(null);
+  const { setVolume: setPlaybackVolume, volume: playbackVolume } = playbackController;
+  const { setMonitorGain, monitorGain, setReverb, reverb } = microphoneMonitor;
+  useEffect(() => {
+    if (micName && micLevelsOwnerRef.current === micName) {
+      saveMicLevels(micName, { backing: playbackVolume, monitor: monitorGain, reverb });
+    }
+  }, [micName, playbackVolume, monitorGain, reverb]);
+  useEffect(() => {
+    if (!micName || micLevelsOwnerRef.current === micName) {
+      return;
+    }
+    micLevelsOwnerRef.current = micName;
+    const levels = micLevelsFor(micName);
+    setPlaybackVolume(levels.backing);
+    setMonitorGain(levels.monitor);
+    setReverb(levels.reverb);
+  }, [micName, setPlaybackVolume, setMonitorGain, setReverb]);
   const wordTimingSubtitlePath = useMemo(() => bestWordTimingSubtitlePath(selectedSubtitlePath, subtitleAssets), [selectedSubtitlePath, subtitleAssets]);
+  // Where the song has no singing (original less backing), so a line before an interlude ends where
+  // the singing stops instead of sweeping on until the next line (shared/voicePauses.ts).
+  const voiceTracks =
+    trackAssets.original?.path && trackAssets.backing?.path ? `${trackAssets.original.path}\n${trackAssets.backing.path}` : "";
+  const [measuredVoice, setMeasuredVoice] = useState<{ tracks: string; voice: VoicePauses | null }>({ tracks: "", voice: null });
+  useEffect(() => {
+    if (!voiceTracks || !audioWorkflow.voicePauses) {
+      return;
+    }
+    let live = true;
+    const [originalPath, backingPath] = voiceTracks.split("\n");
+    audioWorkflow
+      .voicePauses(originalPath, backingPath)
+      .then((voice) => {
+        if (live) {
+          setMeasuredVoice({ tracks: voiceTracks, voice });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [voiceTracks]);
+  const voice = measuredVoice.tracks === voiceTracks ? measuredVoice.voice : null;
   const cues = useMemo(() => {
-    const primaryCues = parseSubtitleFile(selectedSubtitlePath, scriptText);
+    // An LRC line gives only when it begins; its end comes from the song's pauses.
+    const timed = (filePath: string, text: string) => {
+      const parsed = parseSubtitleFile(filePath, text);
+      return /\.lrc$/i.test(filePath) ? withLineEnds(parsed, voice) : parsed;
+    };
+    const primaryCues = timed(selectedSubtitlePath, scriptText);
     if (wordTimingSubtitlePath && wordTimingSubtitlePath !== selectedSubtitlePath && wordTimingText.trim()) {
-      const wordTimingCues = parseSubtitleFile(wordTimingSubtitlePath, wordTimingText);
+      const wordTimingCues = timed(wordTimingSubtitlePath, wordTimingText);
       return wordTimingCues.length > 0 ? wordTimingCues : primaryCues;
     }
     return primaryCues;
-  }, [scriptText, selectedSubtitlePath, wordTimingSubtitlePath, wordTimingText]);
+  }, [scriptText, selectedSubtitlePath, wordTimingSubtitlePath, wordTimingText, voice]);
   const activeCueIndex = useMemo(() => findActiveCue(cues, playbackController.currentTime), [cues, playbackController.currentTime]);
   const activeCue = activeCueIndex >= 0 ? cues[activeCueIndex] : null;
   const isRunning = Boolean(runningJob);
@@ -618,6 +726,15 @@ export default function App() {
   }, [history, options.input]);
   const roomQueue = roomStatus?.queue ?? [];
   const nextRoomRequest = roomQueue.find((item) => item.status === "queued") ?? null;
+  // 已点: the songs asked for and not sung yet, in the order they will be sung. A song still being made
+  // keeps its place; the first one that is ready goes first.
+  const requests = useMemo(
+    () =>
+      roomQueue.filter(
+        (item) => item.status === "queued" || item.status === "running" || item.status === "ready" || item.status === "failed"
+      ),
+    [roomQueue]
+  );
   // A karaoke song's details (lyrics, backing track, folder, source) live behind the card's edit
   // button, in the review scene. Only a transcript, which has no such scene, is reviewed in place.
   const packageDetail = Boolean(activeReview && activeReview.workflowMode !== "karaoke");
@@ -670,6 +787,16 @@ export default function App() {
         setSearchSources(normalizeSearchSources(settings?.searchSources, MEDIA_SEARCH_SOURCES));
         setHomeLook(normalizeHomeLook(settings?.homeLook));
         setLyricsCatalogue(settings?.lyricsCatalogue !== false);
+        const carried = takeRememberedKeepBacking();
+        if (carried === true && settings?.keepBackingVocals !== true) {
+          setKeepBackingVocals(true);
+          void audioWorkflow.setSettings?.({ keepBackingVocals: true }).catch(() => undefined);
+        } else {
+          setKeepBackingVocals(settings?.keepBackingVocals === true);
+        }
+        if (setupAvailable(audioWorkflow) && (settings?.setupVersion ?? 0) < SETUP_VERSION) {
+          setSetupOpen(true);
+        }
       })
       .catch(() => undefined);
     // Run UVR detection on first render so we can show the auto-link
@@ -772,6 +899,15 @@ export default function App() {
     }
   }, []);
 
+  const handleKeepBackingVocalsChange = useCallback(async (on: boolean) => {
+    setKeepBackingVocals(on);
+    try {
+      await audioWorkflow.setSettings?.({ keepBackingVocals: on });
+    } catch {
+      // The choice still holds for this session.
+    }
+  }, []);
+
   const handleSearchSourcesChange = useCallback(async (next: MediaSearchSource[]) => {
     const sources = normalizeSearchSources(next, MEDIA_SEARCH_SOURCES);
     setSearchSources(sources);
@@ -780,6 +916,17 @@ export default function App() {
     } catch {
       // The choice still holds for this session.
     }
+  }, []);
+
+  /** The setup changed settings in the main process (the model mirror): take them in here too. */
+  const handleSetupSettingsChanged = useCallback(() => {
+    void audioWorkflow
+      .getSettings?.()
+      .then((settings) => {
+        setHfEndpoint(settings?.hfEndpoint ?? null);
+        setSearchSources(normalizeSearchSources(settings?.searchSources, MEDIA_SEARCH_SOURCES));
+      })
+      .catch(() => undefined);
   }, []);
 
   const handleHomeLookChange = useCallback(async (look: HomeLook) => {
@@ -917,6 +1064,9 @@ export default function App() {
       if (!target) {
         return;
       }
+      // The HuggingFace and model-folder fields sit in Settings' folded "Advanced" group.
+      const group = target.closest("details");
+      if (group) group.open = true;
       target.scrollIntoView({ behavior: "smooth", block: "center" });
       try {
         target.focus({ preventScroll: true });
@@ -949,6 +1099,10 @@ export default function App() {
       const body = tNow(`capture:error.${reasonKey}.body`);
       const actions: NotificationAction[] = [];
       for (const action of event.hint?.actions ?? []) {
+        if (action.id === "waitAndRetry") {
+          // Nothing to do but wait; a key that only closes the notice repeats its ×.
+          continue;
+        }
         actions.push({
           id: action.id,
           label: tNow(action.labelKey),
@@ -958,6 +1112,62 @@ export default function App() {
               case "openAdvancedCookies":
                 setAdvancedOpen(true);
                 break;
+              case "signInYoutube": {
+                if (!audioWorkflow.signInToYoutube) {
+                  setAdvancedOpen(true);
+                  break;
+                }
+                const signIn = async (): Promise<YoutubeSignInStatus | null> => {
+                  // Signed in with a profile of the person's own browser: sign in there, not in a
+                  // separate window (which would take the profile's place).
+                  const current = await audioWorkflow.youtubeSignInStatus?.().catch(() => null);
+                  const profile = current?.profile;
+                  if (profile && audioWorkflow.signInInBrowserProfile) {
+                    const words = { browser: profile.browserName, name: profile.name };
+                    if (profile.state === "denied") {
+                      void audioWorkflow.openFullDiskAccess?.();
+                      pushNotification({ level: "warning", title: tRef.current("capture:youtubeSignIn.profileDenied", words), ttlMs: 10000 });
+                      return null;
+                    }
+                    if (profile.state === "signed-in") {
+                      pushNotification({ level: "warning", title: tRef.current("capture:youtubeSignIn.profileBlocked", words), ttlMs: 10000 });
+                      return null;
+                    }
+                    if (profile.state === "unreadable") {
+                      // Studio could not read the profile's sign-in: read it again (macOS may ask
+                      // about the browser's key once more), rather than sending them to sign in.
+                      pushNotification({ level: "warning", title: tRef.current("capture:youtubeSignIn.profileUnreadable", words), ttlMs: 12000 });
+                      return audioWorkflow.readBrowserProfileAgain ? audioWorkflow.readBrowserProfileAgain("youtube") : null;
+                    }
+                    pushNotification({ level: "info", title: tRef.current("capture:youtubeSignIn.inProfile", words), ttlMs: 8000 });
+                    return audioWorkflow.signInInBrowserProfile("youtube");
+                  }
+                  return audioWorkflow.signInToYoutube!();
+                };
+                void signIn().then((status) => {
+                  if (!status) {
+                    return;
+                  }
+                  if (!status.signedIn) {
+                    // No Chrome, Edge or Brave to sign in with (Google refuses Studio's own windows).
+                    if (status.browser === null && !status.profile) {
+                      pushNotification({ level: "warning", title: tRef.current("capture:youtubeSignIn.noBrowser"), ttlMs: 8000 });
+                    }
+                    return;
+                  }
+                  // The song in the box is the one that failed: make it again at once.
+                  const again = /^https?:\/\/([\w-]+\.)*(youtube\.com|youtu\.be)\//i.test(optionsRef.current.input.trim());
+                  pushNotification({
+                    level: "info",
+                    title: tRef.current(again ? "capture:youtubeSignIn.retrying" : "capture:youtubeSignIn.done"),
+                    ttlMs: 4000
+                  });
+                  if (again) {
+                    runJobRef.current?.();
+                  }
+                });
+                break;
+              }
               case "enableLocalFallback":
                 setOptions((current) => ({ ...current, subtitleSource: "local", localFallback: true }));
                 runJobRef.current?.({ subtitleSource: "local", localFallback: true });
@@ -972,9 +1182,6 @@ export default function App() {
                 break;
               case "retry":
                 runJobRef.current?.();
-                break;
-              case "waitAndRetry":
-                // informational — the toast itself is the acknowledgement
                 break;
               case "copySetupCommand": {
                 const cmd = setupCommandForReason(event.reason);
@@ -1231,8 +1438,13 @@ export default function App() {
     );
   }
   const capturePlanSummary = capturePlanParts.join(" · ");
-  let captureActionIcon: "folder" | "search" | "spark" = "spark";
+  let captureActionIcon: "folder" | "search" | "spark" | "plus" = "spark";
   let captureActionLabel = t("common:actions.addSong");
+  // The box holds the song being made (or nothing) while it runs: its key stops that song. Anything
+  // else typed there is searched, or queued when it is a link or a file.
+  const boxShowsRunningJob = Boolean(
+    runningJob && (!options.input.trim() || options.input.trim() === runningJob.input.trim())
+  );
   if (cachedPackageForInput) {
     captureActionIcon = "folder";
     captureActionLabel = t("capture:cache.openExisting");
@@ -1242,6 +1454,9 @@ export default function App() {
   } else if (captureInputKind === "search") {
     captureActionIcon = "search";
     captureActionLabel = t("common:actions.search");
+  } else if (options.workflowMode === "karaoke") {
+    captureActionIcon = "plus";
+    captureActionLabel = t("capture:queue.add");
   }
 
   useEffect(() => {
@@ -1402,7 +1617,7 @@ export default function App() {
   }
 
   function submitCaptureInput() {
-    if (!options.input.trim() || isRunning) {
+    if (!options.input.trim()) {
       return;
     }
     if (cachedPackageForInput) {
@@ -1414,6 +1629,22 @@ export default function App() {
       return;
     }
     const normalized = normalizeCaptureInput(options.input);
+    // A karaoke song goes on 已点 and is made in turn; the box is free for the next search at once.
+    if (options.workflowMode === "karaoke") {
+      if (normalized.trim() !== runningJob?.input.trim()) {
+        // The preview's title when it has come; otherwise Studio shows the link's id until it knows.
+        const knownTitle = urlPreviewState === "loaded" ? urlPreview?.title?.trim() ?? "" : "";
+        void queueSong(normalized, knownTitle).then((queued) => {
+          if (queued) {
+            updateOptions({ input: "" });
+          }
+        });
+      }
+      return;
+    }
+    if (isRunning) {
+      return;
+    }
     if (normalized !== options.input.trim()) {
       updateOptions({ input: normalized });
     }
@@ -1424,6 +1655,20 @@ export default function App() {
   }
 
   function applyYoutubeResult(row: YoutubeSearchResult, andProcess = false) {
+    // A karaoke song goes on 已点 and is made in turn (or taken from the library when it is there
+    // already); the results stay where they are.
+    if (andProcess && options.workflowMode === "karaoke") {
+      const made = libraryEntryForLink(row.url);
+      if (made) {
+        requestLibrarySong(made.id);
+      } else {
+        void queueSong(row.url, row.title);
+      }
+      return;
+    }
+    if (andProcess && isRunning) {
+      return;
+    }
     updateOptions({ input: row.url });
     setYoutubeError("");
     setWorkspaceMode("home");
@@ -1674,9 +1919,35 @@ export default function App() {
         loadStorage={audioWorkflow.storageStatus}
         setMvCacheLimit={audioWorkflow.setMvCacheLimit}
         clearTvCache={audioWorkflow.clearTvCache}
+        loadYoutubeSignIn={audioWorkflow.youtubeSignInStatus}
+        signInToYoutube={audioWorkflow.signInToYoutube}
+        signOutOfYoutube={audioWorkflow.signOutOfYoutube}
+        cancelYoutubeSignIn={audioWorkflow.cancelYoutubeSignIn}
+        loadBilibiliSignIn={audioWorkflow.bilibiliSignInStatus}
+        signInToBilibili={audioWorkflow.signInToBilibili}
+        signOutOfBilibili={audioWorkflow.signOutOfBilibili}
+        browserProfiles={audioWorkflow.browserProfiles}
+        useBrowserProfile={audioWorkflow.useBrowserProfile}
+        signInInBrowserProfile={audioWorkflow.signInInBrowserProfile}
+        cancelBrowserProfileSignIn={audioWorkflow.cancelBrowserProfileSignIn}
+        readBrowserProfileAgain={audioWorkflow.readBrowserProfileAgain}
+        openFullDiskAccess={audioWorkflow.openFullDiskAccess}
+        onRunSetup={
+          setupAvailable(audioWorkflow)
+            ? () => {
+                setSettingsOpen(false);
+                setSetupOpen(true);
+              }
+            : undefined
+        }
+        loadLyricsModels={audioWorkflow.lyricsModels}
+        chooseLyricsModel={audioWorkflow.chooseLyricsModel}
+        cancelLyricsModelDownload={audioWorkflow.cancelLyricsModelDownload}
         onSearchSourcesChange={handleSearchSourcesChange}
         lyricsCatalogue={lyricsCatalogue}
         onLyricsCatalogueChange={handleLyricsCatalogueChange}
+        keepBackingVocals={keepBackingVocals}
+        onKeepBackingVocalsChange={handleKeepBackingVocalsChange}
         homeLook={homeLook}
         onHomeLookChange={handleHomeLookChange}
         uvrDetection={uvrDetection}
@@ -1690,8 +1961,31 @@ export default function App() {
         onRedetectUvr={handleRedetectUvr}
         t={t}
       />
+      <SetupGuide
+        open={setupOpen && !showIntroSplash}
+        api={audioWorkflow}
+        searchSources={searchSources}
+        onSearchSourcesChange={handleSearchSourcesChange}
+        locale={currentLocale}
+        onLocaleChange={handleLanguageChange}
+        onSettingsChanged={handleSetupSettingsChanged}
+        keepBackingVocals={keepBackingVocals}
+        keepBackingAvailable={Boolean(uvrDetection?.keepBackingAvailable)}
+        onKeepBackingVocalsChange={handleKeepBackingVocalsChange}
+        onFinish={finishSetup}
+        t={t}
+      />
     </>
   );
+
+  /** The setup was gone through or skipped: it does not open by itself again. */
+  function finishSetup() {
+    setSetupOpen(false);
+    void audioWorkflow.setSettings?.({ setupVersion: SETUP_VERSION }).catch(() => undefined);
+    if (appSceneRef.current === "workspace") {
+      navigateAdd();
+    }
+  }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
@@ -1702,7 +1996,8 @@ export default function App() {
     }
   }
 
-  async function runJob(overrides: Partial<JobOptions> = {}): Promise<JobResult | null> {
+  async function runJob(overrides: Partial<JobOptions> = {}, mode: RunJobMode = {}): Promise<JobResult | null> {
+    const background = Boolean(mode.background);
     const jobId = crypto.randomUUID();
     const runOptions = withPackageOutputDir({ ...options, ...overrides }, jobId, overrides);
     if (!runOptions.input.trim() || isRunning) {
@@ -1733,8 +2028,12 @@ export default function App() {
       })
     ]);
     setActiveJobId(jobId);
-    setSelectedHistoryId(null);
-    setWorkspaceMode("home");
+    // A job from the queue starts wherever the person is (singing in the Room, searching on Home)
+    // and leaves the song on screen alone.
+    if (!background) {
+      setSelectedHistoryId(null);
+      setWorkspaceMode("home");
+    }
     logsRef.current = "";
     setLogs("");
     setProgressStages(new Map());
@@ -1756,10 +2055,14 @@ export default function App() {
       );
       if (result.historyEntry) {
         setHistory((current) => upsertHistoryEntry(current, result.historyEntry!));
-        setSelectedHistoryId(result.historyEntry.id);
-        setWorkspaceMode("home");
-        setAppScene("workspace");
-        setReviewTab(result.historyEntry.workflowMode === "karaoke" ? "karaoke" : "script");
+        // A finished song is shown only to someone who waited for it outside the Room; anyone else
+        // keeps what they are doing and gets the notice below.
+        if (!background && appSceneRef.current !== "karaoke-room") {
+          setSelectedHistoryId(result.historyEntry.id);
+          setWorkspaceMode("home");
+          setAppScene("workspace");
+          setReviewTab(result.historyEntry.workflowMode === "karaoke" ? "karaoke" : "script");
+        }
       }
       const localizedFailure = nextStatus === "failed" ? localizeCliError(logsRef.current, t) : null;
       setStatusMessage(
@@ -1770,7 +2073,7 @@ export default function App() {
             : localizedFailure ?? t("common:status.failedWithCode", { code: result.exitCode ?? "?" })
       );
 
-      if (nextStatus === "complete" && result.historyEntry) {
+      if (nextStatus === "complete" && result.historyEntry && !background) {
         // Surface a success toast — and warn when an enhancement stage was
         // silently skipped (e.g. backing creation falling back to original
         // source) so the user understands why their package lacks backing.
@@ -1890,28 +2193,45 @@ export default function App() {
     try {
       setRoomMessage(t("capture:room.processing", { title: item.title }));
       setRoomStatus(await audioWorkflow.startRoomQueueItem(item.id));
-      const result = await runJob({
-        input: item.input,
-        workflowMode: "karaoke",
-        localFallback: true,
-        formats: ["lrc"]
-      });
-      const complete = Boolean(result && statusFromResult(result) === "complete");
-      setRoomStatus(
-        await audioWorkflow.finishRoomQueueItem(
-          item.id,
-          complete ? "complete" : "failed",
-          result?.historyEntry?.id ?? null,
-          complete ? null : t("capture:room.failed")
-        )
+      const result = await runJob(
+        {
+          input: item.input,
+          workflowMode: "karaoke",
+          localFallback: true,
+          formats: ["lrc"]
+        },
+        { background: true }
       );
+      const outcome = result ? statusFromResult(result) : "failed";
+      const complete = outcome === "complete" && Boolean(result?.historyEntry);
+      // A made song stays on the list, ready, in the place it was asked for.
+      const status = await audioWorkflow.finishRoomQueueItem(
+        item.id,
+        complete ? "ready" : outcome === "canceled" ? "canceled" : "failed",
+        result?.historyEntry?.id ?? null,
+        complete || outcome === "canceled" ? null : t("capture:room.failed")
+      );
+      setRoomStatus(status);
       setRoomMessage(complete ? t("capture:room.processed") : t("capture:room.requestFailed"));
-      if (enterAfterComplete && complete && result?.historyEntry) {
-        autoplayPackageIdRef.current = result.historyEntry.id;
-        setSelectedHistoryId(result.historyEntry.id);
-        setActiveJobId(null);
-        setReviewTab("karaoke");
-        setAppScene("karaoke-room");
+      const made = status.queue.find((entry) => entry.id === item.id) ?? null;
+      if (complete && made) {
+        if (enterAfterComplete) {
+          await singRequest(made);
+        } else if (awaitingRequestRef.current) {
+          // The Room is waiting for the next song; it starts by itself, no notice needed.
+        } else {
+          const open = status.queue.filter(
+            (entry) => entry.status === "queued" || entry.status === "running" || entry.status === "ready" || entry.status === "failed"
+          );
+          pushNotification({
+            id: `request-ready-${item.id}`,
+            level: "success",
+            title: t("capture:queue.ready", { title: made.title }),
+            body: t("capture:queue.readyPlace", { count: open.findIndex((entry) => entry.id === item.id) + 1 }),
+            actions: [{ id: "sing", label: t("capture:queue.singNow"), onClick: () => void singRequest(made) }],
+            ttlMs: 6000
+          });
+        }
       }
       return result;
     } catch (error) {
@@ -1919,6 +2239,220 @@ export default function App() {
       setRoomMessage(error instanceof Error ? error.message : t("capture:room.failed"));
       return null;
     }
+  }
+
+  // Songs asked for while another is being made wait in the room queue (the same list phones add to)
+  // and are made one after another. Only songs queued since Studio started go by themselves; older
+  // ones still wait for a press, as an interrupted job is never restarted by itself.
+  const sessionStartedAtRef = useRef(Date.now());
+  const queueBusyRef = useRef(false);
+  const queueTriedRef = useRef(new Set<string>());
+  const [queueTick, setQueueTick] = useState(0);
+  const queuedHere = useMemo(
+    () =>
+      roomQueue.filter(
+        (item) => item.status === "queued" && (Date.parse(item.createdAt) || 0) >= sessionStartedAtRef.current - 1000
+      ),
+    [roomQueue]
+  );
+  // What each link is doing, for the keys on the search results.
+  const pendingInputs = useMemo(() => {
+    const pending = new Map<string, "making" | "queued" | "ready">();
+    for (const item of roomQueue) {
+      if (item.status === "queued" || item.status === "running" || item.status === "ready") {
+        pending.set(item.input.trim(), item.status === "running" ? "making" : item.status === "ready" ? "ready" : "queued");
+      }
+    }
+    if (runningJob) {
+      pending.set(runningJob.input.trim(), "making");
+    }
+    return pending;
+  }, [roomQueue, runningJob]);
+
+  useEffect(() => {
+    if (isRunning || queueBusyRef.current) {
+      return;
+    }
+    // A song is started by the queue once at most, so one that cannot start never loops.
+    const next = queuedHere.find((item) => !queueTriedRef.current.has(item.id));
+    if (!next) {
+      return;
+    }
+    queueTriedRef.current.add(next.id);
+    queueBusyRef.current = true;
+    void processRoomQueueItem(next).finally(() => {
+      queueBusyRef.current = false;
+      setQueueTick((tick) => tick + 1);
+    });
+  }, [isRunning, queuedHere, queueTick]);
+
+  /** Puts a song on 已点: a new one (a link or a file) to be made first, or one from the library. */
+  async function queueSong(input: string, title: string, historyId?: string): Promise<boolean> {
+    const wanted = input.trim();
+    if (!wanted) {
+      return false;
+    }
+    try {
+      const status = (await audioWorkflow.enqueueRoomSong(wanted, title, STUDIO_REQUESTER, historyId)) as RoomStatus & { alreadyQueued?: boolean };
+      setRoomStatus(status);
+      const open = status.queue.filter(
+        (item) => item.status === "queued" || item.status === "running" || item.status === "ready" || item.status === "failed"
+      );
+      const mine = open.find((item) => (historyId ? item.resultHistoryId === historyId : item.input.trim() === wanted));
+      const place = mine ? open.indexOf(mine) + 1 : open.length;
+      // A typed link or file has no title here; the queue names it from the link or the file name.
+      const shownTitle = title || mine?.title || t("capture:queue.thisSong");
+      pushNotification({
+        id: `queued-${wanted}`,
+        level: "info",
+        title: status.alreadyQueued
+          ? t("capture:queue.already")
+          : t("capture:queue.added", { title: shownTitle }),
+        body: status.alreadyQueued ? undefined : t(historyId ? "capture:queue.positionReady" : "capture:queue.position", { count: place }),
+        ttlMs: 3000
+      });
+      return true;
+    } catch (error) {
+      pushNotification({
+        level: "error",
+        title: t("capture:queue.failed"),
+        body: error instanceof Error ? error.message : undefined
+      });
+      return false;
+    }
+  }
+
+  // The request being sung, as far as this window knows: it leaves the list once another song plays
+  // or the Room is left.
+  const singingHistoryIdRef = useRef<string | null>(null);
+
+  /** Sings a request now: the Room opens on it and it becomes the song being sung. */
+  async function singRequest(item: RoomQueueItem) {
+    const historyId = item.resultHistoryId;
+    if (!historyId || !historyRef.current.some((entry) => entry.id === historyId)) {
+      // The song it pointed at has been removed from the library since.
+      await removeRoomItem(item.id);
+      return;
+    }
+    setAwaitingRequest(false);
+    singingHistoryIdRef.current = historyId;
+    enterKaraokeFromHistoryAndPlay(historyId);
+    try {
+      setRoomStatus(await audioWorkflow.singRoomQueueItem(item.id));
+    } catch {
+      // The list is a convenience; the song plays either way.
+    }
+  }
+
+  useEffect(() => {
+    const singing = singingHistoryIdRef.current;
+    if (singing === null) {
+      return;
+    }
+    if (appScene === "karaoke-room" && activeReview?.id === singing) {
+      return;
+    }
+    // Another song is on, or the Room was left: the request has been sung.
+    singingHistoryIdRef.current = null;
+    void audioWorkflow.singRoomQueueItem(null).then(setRoomStatus).catch(() => undefined);
+  }, [appScene, activeReview?.id]);
+
+  async function moveRequest(item: RoomQueueItem, toIndex: number) {
+    // `toIndex` counts the list as shown (open requests); the stored list also holds sung and old ones.
+    const target = requests[toIndex];
+    const storedIndex = target ? roomQueue.findIndex((entry) => entry.id === target.id) : roomQueue.length;
+    try {
+      setRoomStatus(await audioWorkflow.moveRoomQueueItem(item.id, Math.max(0, storedIndex)));
+    } catch (error) {
+      setRoomMessage(error instanceof Error ? error.message : t("capture:room.failed"));
+    }
+  }
+
+  async function retryRequest(item: RoomQueueItem) {
+    queueTriedRef.current.delete(item.id);
+    try {
+      setRoomStatus(await audioWorkflow.retryRoomQueueItem(item.id));
+    } catch (error) {
+      setRoomMessage(error instanceof Error ? error.message : t("capture:room.failed"));
+    }
+  }
+
+  async function removeRequest(item: RoomQueueItem) {
+    // Taking off a song that is being made stops making it.
+    if (item.status === "running" && runningJob) {
+      await cancelJob();
+    }
+    await removeRoomItem(item.id);
+  }
+
+  /** The library's song made from this link, if there is one. */
+  function libraryEntryForLink(link: string): SavedJobHistory | null {
+    const sourceUrl = sourceUrlForKey(link);
+    if (!sourceUrl) {
+      return null;
+    }
+    const key = normalizeSourceUrlForKey(sourceUrl);
+    return (
+      historyRef.current.find((entry) => {
+        if (isSampleHistoryEntry(entry) || entry.workflowMode !== "karaoke" || !entry.playbackBundle.controllable) {
+          return false;
+        }
+        const entryUrl = entry.sourceUrl || sourceUrlForKey(entry.input);
+        return entryUrl ? normalizeSourceUrlForKey(entryUrl) === key : false;
+      }) ?? null
+    );
+  }
+
+  function requestLibrarySong(historyId: string) {
+    const entry = historyRef.current.find((item) => item.id === historyId);
+    if (!entry) {
+      return;
+    }
+    void queueSong(entry.sourceUrl || entry.input || `history:${entry.id}`, reviewDisplayTitle(entry), entry.id);
+  }
+
+  // At the end of a song whose next request is still being made, the Room waits for it.
+  const [awaitingRequest, setAwaitingRequest] = useState(false);
+  const awaitingRequestRef = useRef(awaitingRequest);
+  awaitingRequestRef.current = awaitingRequest;
+  useEffect(() => {
+    if (!awaitingRequest) {
+      return;
+    }
+    if (appScene !== "karaoke-room" || playbackController.isPlaying) {
+      setAwaitingRequest(false);
+      return;
+    }
+    const ready = requests.find((item) => item.status === "ready");
+    if (ready) {
+      void singRequest(ready);
+      return;
+    }
+    if (!requests.some((item) => item.status === "queued" || item.status === "running")) {
+      setAwaitingRequest(false);
+    }
+  }, [awaitingRequest, requests, appScene, playbackController.isPlaying]);
+
+  /** What plays after this song: the first ready request, else the next one being made, else the library. */
+  function nextInRoom(): { title: string; state: "ready" | "making" | "library"; historyId: string | null } | null {
+    const ready = requests.find((item) => item.status === "ready" && item.resultHistoryId !== activeReview?.id);
+    if (ready) {
+      return { title: ready.title, state: "ready", historyId: ready.resultHistoryId ?? null };
+    }
+    const coming = requests.find((item) => item.status === "queued" || item.status === "running");
+    if (coming) {
+      return { title: coming.title, state: "making", historyId: null };
+    }
+    const next = nextLibrarySong();
+    return next ? { title: reviewDisplayTitle(next), state: "library", historyId: next.id } : null;
+  }
+
+  function nextLibrarySong(): SavedJobHistory | null {
+    if (!activeReview) {
+      return null;
+    }
+    const currentIndex = orderedKaraokePackages.findIndex((entry) => entry.id === activeReview.id);
+    return (currentIndex >= 0 ? orderedKaraokePackages[currentIndex + 1] : orderedKaraokePackages[0]) ?? null;
   }
 
   async function copyRemoteRoomLink() {
@@ -2003,7 +2537,7 @@ export default function App() {
   }
 
   function enterKaraokeFromHistory(historyId: string) {
-    const entry = history.find((item) => item.id === historyId);
+    const entry = historyRef.current.find((item) => item.id === historyId);
     setSelectedHistoryId(historyId);
     setActiveJobId(null);
     setReviewTab("karaoke");
@@ -2015,17 +2549,28 @@ export default function App() {
     enterKaraokeFromHistory(historyId);
   }
 
-  async function playNextInRoom() {
-    const queuedRoomItem = roomQueue.find((item) => item.status === "queued");
-    if (queuedRoomItem) {
-      await processRoomQueueItem(queuedRoomItem, true);
+  /**
+   * The next song in the Room. 已点 comes first: its first ready song. If the requests left are still
+   * being made, a song that ended waits for them (the Next key goes on with the library instead).
+   * With nothing asked for, the library plays on in its order.
+   */
+  async function playNextInRoom(fromEnd = false) {
+    const ready = requests.find((item) => item.status === "ready" && item.resultHistoryId !== activeReview?.id);
+    if (ready) {
+      await singRequest(ready);
       return;
     }
-    if (!activeReview) {
+    const coming = requests.find((item) => item.status === "queued" || item.status === "running");
+    if (coming && fromEnd) {
+      // A request from before Studio opened is not made by itself; it is started now.
+      if (coming.status === "queued" && !isRunning && !queueBusyRef.current) {
+        queueTriedRef.current.add(coming.id);
+        void processRoomQueueItem(coming);
+      }
+      setAwaitingRequest(true);
       return;
     }
-    const currentIndex = orderedKaraokePackages.findIndex((entry) => entry.id === activeReview.id);
-    const nextPackage = currentIndex >= 0 ? orderedKaraokePackages[currentIndex + 1] : orderedKaraokePackages[0];
+    const nextPackage = nextLibrarySong();
     if (nextPackage) {
       enterKaraokeFromHistoryAndPlay(nextPackage.id);
     }
@@ -2082,11 +2627,16 @@ export default function App() {
       return;
     }
     handledEndedCountRef.current = playbackController.endedCount;
-    void playNextInRoom();
+    void playNextInRoom(true);
   }, [appScene, playbackController.endedCount]);
 
   useEffect(() => {
     if (appScene !== "karaoke-room" || !activeReview || autoplayPackageIdRef.current !== activeReview.id) {
+      return;
+    }
+    // A new song starts stopped (nothing carries over from the last one); it is played once its file
+    // has an address, or the press would land on an empty element and be lost.
+    if (!playbackController.mediaUrl) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -2135,6 +2685,8 @@ export default function App() {
     );
   }
 
+  const upNext = appScene === "karaoke-room" ? nextInRoom() : null;
+
   if (appScene === "karaoke-room" && activeReview) {
     return (
       <>
@@ -2149,7 +2701,14 @@ export default function App() {
           cues={cues}
           playbackBundle={activeReview.playbackBundle}
           playbackController={playbackController}
-          roomQueue={roomQueue}
+          requests={requests}
+          makingProgress={makingProgress}
+          upNext={upNext}
+          awaitingTitle={
+            awaitingRequest
+              ? requests.find((item) => item.status === "running" || item.status === "queued")?.title ?? null
+              : null
+          }
           songOptions={
             orderedKaraokePackages.some((entry) => entry.id === activeReview.id)
               ? orderedKaraokePackages.map((entry) => ({ id: entry.id, title: reviewDisplayTitle(entry) }))
@@ -2182,11 +2741,19 @@ export default function App() {
           onLyricEffectChange={setLyricEffect}
           onLyricFontChange={setLyricFont}
           onOpenOriginalVideo={() => activeReview.sourceUrl && audioWorkflow.openExternalUrl(activeReview.sourceUrl)}
-          onPackageChange={enterKaraokeFromHistory}
-          onProcessRoomItem={(item) => {
-            void processRoomQueueItem(item, true);
+          onSingRequest={singRequest}
+          onMoveRequest={moveRequest}
+          onRetryRequest={retryRequest}
+          onRemoveRequest={removeRequest}
+          onRequestSong={requestLibrarySong}
+          onSingSong={enterKaraokeFromHistoryAndPlay}
+          onSkipWaiting={() => {
+            setAwaitingRequest(false);
+            const next = nextLibrarySong();
+            if (next) {
+              enterKaraokeFromHistoryAndPlay(next.id);
+            }
           }}
-          onRemoveRoomItem={removeRoomItem}
           onPlayNext={() => {
             void playNextInRoom();
           }}
@@ -2250,10 +2817,15 @@ export default function App() {
     coverUrl: coverImageUrl(entry),
     canEnter: Boolean(entry.playbackBundle.controllable),
     note: recordNote(entry, t),
-    onEnter: () => enterKaraokeFromHistory(entry.id),
+    // Opening a record plays it: a song no longer inherits "playing" from the one before.
+    onEnter: () => enterKaraokeFromHistoryAndPlay(entry.id),
     onReview: () => selectHistoryEntry(entry.id),
     onDelete: () => removeHistoryEntries(duplicateIds)
   }));
+
+  // What is typed in the box finds the songs already made first; Enter goes on to the video sites.
+  const libraryQuery = captureInputKind === "search" ? options.input.trim() : "";
+  const libraryHits = libraryQuery ? libraryMatches(libraryRecords, libraryQuery) : libraryRecords;
 
   return (
     <>
@@ -2316,7 +2888,7 @@ export default function App() {
                     clearSearch();
                     return;
                   }
-                  if (event.key !== "Enter" || !options.input.trim() || isRunning) {
+                  if (event.key !== "Enter" || !options.input.trim()) {
                     return;
                   }
                   event.preventDefault();
@@ -2347,7 +2919,7 @@ export default function App() {
                   <Icon name="sliders" />
                 </button>
               ) : null}
-              {isRunning ? (
+              {boxShowsRunningJob ? (
                 <button type="button" className="importComposerStop" onClick={cancelJob}>
                   <Icon name="stop" />
                   {t("common:actions.stop")}
@@ -2501,8 +3073,39 @@ export default function App() {
         {workspaceMode === "home" ? (
           <>
           <section id="captureStatus" aria-label={t("capture:jobStream.headerLabel")} className="grid gap-3 scroll-mt-32">
-            <LiveJobStatus job={liveJob} t={t} />
+            <LiveJobStatus job={liveJob} t={t} onStop={isRunning && !boxShowsRunningJob ? () => void cancelJob() : undefined} />
             <StageChain stages={progressStages} isRunning={isRunning} t={t} />
+            {requests.length ? (
+              <div className="captureQueue">
+                <span className="captureQueueHead">{t("room:requests.titleCount", { count: requests.length })}</span>
+                <ol>
+                  {requests.map((item) => (
+                    <li key={item.id} data-state={item.status}>
+                      <span title={item.title}>{item.title}</span>
+                      <em>{requestStateText(item, makingProgress, t)}</em>
+                      {item.status === "ready" ? (
+                        <button type="button" className="captureQueueKey" onClick={() => void singRequest(item)}>
+                          {t("room:requests.sing")}
+                        </button>
+                      ) : null}
+                      {item.status === "failed" ? (
+                        <button type="button" className="captureQueueKey" onClick={() => void retryRequest(item)}>
+                          {t("room:requests.retry")}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => void removeRequest(item)}
+                        aria-label={t("capture:queue.remove", { title: item.title })}
+                        title={t("capture:queue.remove", { title: item.title })}
+                      >
+                        <Icon name="trash" />
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            ) : null}
           </section>
 
           {searchOnScreen ? (
@@ -2525,6 +3128,21 @@ export default function App() {
                 </button>
               ) : null}
             </div>
+            {libraryQuery && libraryHits.length ? (
+              <div className="captureLibraryHits">
+                <span>{t("library:alreadyHave", { count: libraryHits.length })}</span>
+                <ul>
+                  {libraryHits.slice(0, 8).map((song) => (
+                    <li key={song.id}>
+                      <button type="button" disabled={!song.canEnter} onClick={song.onEnter} title={song.title}>
+                        <Icon name="play" />
+                        <span>{song.title}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {artistBlock ? (
               <div className="captureArtist">
                 <div className="captureArtistHead">
@@ -2597,10 +3215,16 @@ export default function App() {
                         <button
                           type="button"
                           className="captureKey captureKeyPrimary"
-                          disabled={isRunning}
+                          disabled={pendingInputs.has(row.url.trim()) || (options.workflowMode !== "karaoke" && isRunning)}
                           onClick={() => applyYoutubeResult(row, true)}
                         >
-                          {t("capture:search.addAndProcess")}
+                          {pendingInputs.get(row.url.trim()) === "making"
+                            ? t("capture:queue.making")
+                            : pendingInputs.has(row.url.trim())
+                              ? t("capture:queue.inQueue")
+                              : options.workflowMode === "karaoke"
+                                ? t("capture:queue.add")
+                                : t("capture:search.addAndProcess")}
                         </button>
                         <button
                           type="button"
@@ -2652,10 +3276,23 @@ export default function App() {
         {workspaceMode === "home" && hasLibrary && !searchOnScreen ? (
           <section className="selectionGallery" aria-label={t("library:shelfHeader")}>
             <div className="recordStackHead">
-              <Eyebrow className="m-0">{t("library:shelfHeader")}</Eyebrow>
-              <span className="tabular-nums">{karaokeGroups.length}</span>
+              <Eyebrow className="m-0">
+                {libraryQuery ? t("library:found", { query: libraryQuery }) : t("library:shelfHeader")}
+              </Eyebrow>
+              <span className="tabular-nums">
+                {libraryQuery ? t("library:foundCount", { count: libraryHits.length, total: libraryRecords.length }) : libraryRecords.length}
+              </span>
             </div>
-            {homeLook === "discs" ? <RecordRow items={libraryRecords} /> : <RecordStack items={libraryRecords} />}
+            {libraryQuery ? (
+              <p className="libraryFindHint">
+                {libraryHits.length ? t("library:findOnline") : t("library:noneHere")}
+              </p>
+            ) : null}
+            {libraryHits.length === 0 ? null : homeLook === "discs" ? (
+              <RecordRow items={libraryHits} />
+            ) : (
+              <RecordStack items={libraryHits} />
+            )}
           </section>
         ) : null}
 
@@ -2826,20 +3463,7 @@ export default function App() {
                     />
                   </Field>
 
-                  <Field label={t("capture:advanced.fields.whisperModel")}>
-                    <select
-                      value={options.model}
-                      onChange={(event) => updateOptions({ model: event.target.value })}
-                      className="min-h-10 rounded-md border border-border bg-card px-3 text-sm text-foreground focus-visible:border-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
-                    >
-                      <option value="small">small</option>
-                      <option value="medium">medium</option>
-                      <option value="large-v3-turbo">large-v3-turbo</option>
-                      <option value="large-v3">large-v3</option>
-                    </select>
-                  </Field>
-
-                  <Field label={t("capture:advanced.fields.platformLanguages")}>
+<Field label={t("capture:advanced.fields.platformLanguages")}>
                     <input
                       value={options.subLangs}
                       onChange={(event) => updateOptions({ subLangs: event.target.value })}
@@ -2874,21 +3498,6 @@ export default function App() {
                     disabled={options.workflowMode !== "karaoke"}
                     onChange={(checked) => updateOptions({ separate: checked })}
                   />
-                  {options.workflowMode === "karaoke" && uvrDetection?.keepBackingAvailable ? (
-                    <Checkbox
-                      label={t("capture:advanced.fields.keepBackingVocals")}
-                      checked={options.separate && Boolean(options.keepBackingVocals)}
-                      disabled={!options.separate}
-                      onChange={(checked) => {
-                        updateOptions({ keepBackingVocals: checked });
-                        try {
-                          window.localStorage.setItem(KEEP_BACKING_STORAGE_KEY, checked ? "1" : "0");
-                        } catch {
-                          // The choice then lasts until the app closes.
-                        }
-                      }}
-                    />
-                  ) : null}
                   <Checkbox label={t("capture:advanced.fields.keepRawVtt")} checked={options.keepPlatformSubs} onChange={(checked) => updateOptions({ keepPlatformSubs: checked })} />
                   <Checkbox
                     label={autoSavesAudio ? t("capture:advanced.fields.playableAudioAuto") : t("capture:advanced.fields.keepExtractedAudio")}
@@ -2969,7 +3578,7 @@ export default function App() {
   );
 }
 
-function usePlaybackController(mediaPath: string, previewPath: string | null): PlaybackController {
+function usePlaybackController(mediaPath: string, previewPath: string | null, songKey: string | null): PlaybackController {
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const previewRef = useRef<HTMLVideoElement | null>(null);
   const previewSyncTimerRef = useRef<number | null>(null);
@@ -2982,6 +3591,7 @@ function usePlaybackController(mediaPath: string, previewPath: string | null): P
   const timelineTimeRef = useRef(0);
   const [mediaUrl, setMediaUrl] = useState("");
   const [previewUrl, setPreviewUrl] = useState("");
+  const [previewState, setPreviewState] = useState<PlaybackController["previewState"]>("none");
   const [mediaStatus, setMediaStatus] = useState("");
   const [previewStatus, setPreviewStatus] = useState("");
   const [currentTime, setCurrentTime] = useState(0);
@@ -2994,8 +3604,22 @@ function usePlaybackController(mediaPath: string, previewPath: string | null): P
   const volumeRef = useRef(1);
   const mutedRef = useRef(false);
 
+  // The place in the song and whether it plays carry over only when the same song changes track
+  // (original, backing, vocal). Another song starts at 0 and waits to be played: carrying them over
+  // started the next song where the last one stopped, often past its end.
+  const songKeyRef = useRef(songKey);
+
   useEffect(() => {
     let ignore = false;
+    const sameSong = songKeyRef.current === songKey;
+    songKeyRef.current = songKey;
+    if (!sameSong) {
+      timelineTimeRef.current = 0;
+      playIntentRef.current = false;
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      setCurrentTime(0);
+    }
     const carryTime = timelineTimeRef.current;
     const carryPlayIntent = playIntentRef.current;
     setMediaUrl("");
@@ -3031,7 +3655,7 @@ function usePlaybackController(mediaPath: string, previewPath: string | null): P
     return () => {
       ignore = true;
     };
-  }, [mediaPath]);
+  }, [mediaPath, songKey]);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -3056,6 +3680,7 @@ function usePlaybackController(mediaPath: string, previewPath: string | null): P
     let ignore = false;
     setPreviewUrl("");
     setPreviewStatus("");
+    setPreviewState(previewPath ? "loading" : "none");
 
     if (!previewPath) {
       return;
@@ -3365,6 +3990,7 @@ function usePlaybackController(mediaPath: string, previewPath: string | null): P
     previewRef,
     mediaUrl,
     previewUrl,
+    previewState,
     mediaStatus,
     previewStatus,
     currentTime,
@@ -3388,9 +4014,12 @@ function usePlaybackController(mediaPath: string, previewPath: string | null): P
     onPause,
     onEnded,
     onSeeking,
-    onSeeked
+    onSeeked,
+    onPreviewReady: () => setPreviewState((state) => (state === "loading" ? "ready" : state)),
+    onPreviewError: () => setPreviewState("failed")
   };
 }
+
 
 function useMicrophoneMonitor(): MicrophoneMonitorController {
   type LowLatencyTrackConstraints = MediaTrackConstraints & {
@@ -3408,13 +4037,17 @@ function useMicrophoneMonitor(): MicrophoneMonitorController {
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  // The reverb: the voice, without its lowest notes, through the room's impulse response.
+  const reverbNodesRef = useRef<{ send: BiquadFilterNode; convolver: ConvolverNode; wet: GainNode } | null>(null);
   const meterTimerRef = useRef<number | null>(null);
   const selectedDeviceIdRef = useRef("");
   const monitorGainRef = useRef(0.35);
+  const reverbRef = useRef(DEFAULT_REVERB);
   const [devices, setDevices] = useState<AudioInputDevice[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState("");
   const [isMonitoring, setIsMonitoring] = useState(false);
   const [monitorGain, setMonitorGainState] = useState(0.35);
+  const [reverb, setReverbState] = useState(DEFAULT_REVERB);
   const [noiseReduction, setNoiseReduction] = useState(false);
   const [status, setStatus] = useState("Monitor off");
   const [estimatedLatencyMs, setEstimatedLatencyMs] = useState<number | null>(null);
@@ -3431,6 +4064,9 @@ function useMicrophoneMonitor(): MicrophoneMonitorController {
       sourceRef.current?.disconnect();
       analyserRef.current?.disconnect();
       gainNodeRef.current?.disconnect();
+      reverbNodesRef.current?.send.disconnect();
+      reverbNodesRef.current?.convolver.disconnect();
+      reverbNodesRef.current?.wet.disconnect();
     } catch {
       // Already disconnected.
     }
@@ -3443,6 +4079,7 @@ function useMicrophoneMonitor(): MicrophoneMonitorController {
     sourceRef.current = null;
     analyserRef.current = null;
     gainNodeRef.current = null;
+    reverbNodesRef.current = null;
     streamRef.current = null;
     audioContextRef.current = null;
     setEstimatedLatencyMs(null);
@@ -3544,11 +4181,28 @@ function useMicrophoneMonitor(): MicrophoneMonitorController {
       source.connect(analyser);
       analyser.connect(gainNode);
       gainNode.connect(audioContext.destination);
+      // Beside the dry voice, the reverb. Its lowest notes are left out, or the room booms.
+      const send = audioContext.createBiquadFilter();
+      send.type = "highpass";
+      send.frequency.value = REVERB_LOW_CUT_HZ;
+      const convolver = audioContext.createConvolver();
+      const [left, right] = reverbImpulse(audioContext.sampleRate);
+      const impulse = audioContext.createBuffer(2, left.length, audioContext.sampleRate);
+      impulse.getChannelData(0).set(left);
+      impulse.getChannelData(1).set(right);
+      convolver.buffer = impulse;
+      const wet = audioContext.createGain();
+      wet.gain.value = reverbRef.current * REVERB_WET;
+      analyser.connect(send);
+      send.connect(convolver);
+      convolver.connect(wet);
+      wet.connect(audioContext.destination);
       await audioContext.resume();
 
       sourceRef.current = source;
       analyserRef.current = analyser;
       gainNodeRef.current = gainNode;
+      reverbNodesRef.current = { send, convolver, wet };
       const meterData = new Uint8Array(analyser.fftSize);
       meterTimerRef.current = window.setInterval(() => {
         analyser.getByteTimeDomainData(meterData);
@@ -3589,6 +4243,19 @@ function useMicrophoneMonitor(): MicrophoneMonitorController {
   const setMonitorGain = useCallback((gain: number) => {
     setMonitorGainState(Math.max(0, Math.min(1.5, gain)));
   }, []);
+
+  const setReverb = useCallback((amount: number) => {
+    setReverbState(Math.max(0, Math.min(1, amount)));
+  }, []);
+
+  useEffect(() => {
+    reverbRef.current = reverb;
+    const nodes = reverbNodesRef.current;
+    const context = audioContextRef.current;
+    if (nodes && context) {
+      nodes.wet.gain.setTargetAtTime(reverb * REVERB_WET, context.currentTime, 0.03);
+    }
+  }, [reverb]);
 
   const acquireRecordingStream = useCallback(async (): Promise<MediaStream> => {
     const monitoredTrack = streamRef.current
@@ -3651,6 +4318,7 @@ function useMicrophoneMonitor(): MicrophoneMonitorController {
     selectedDeviceId,
     isMonitoring,
     monitorGain,
+    reverb,
     noiseReduction,
     status,
     estimatedLatencyMs,
@@ -3660,6 +4328,7 @@ function useMicrophoneMonitor(): MicrophoneMonitorController {
     setSelectedDeviceId,
     setIsMonitoring,
     setMonitorGain,
+    setReverb,
     setNoiseReduction,
     refreshDevices,
     acquireRecordingStream
@@ -3701,6 +4370,11 @@ function useMediaUrl(targetPath: string | null): string {
 
 
 
+
+interface RunJobMode {
+  /** Started by the queue, not by a press: the screen stays where it is and the song is not opened when done. */
+  background?: boolean;
+}
 
 function statusFromResult(result: JobResult): JobStatus {
   if (result.signal === "SIGTERM") {
@@ -3839,6 +4513,7 @@ function parseSubtitleFile(filePath: string, text: string): Cue[] {
 function parseJsonCues(text: string): Cue[] {
   try {
     const payload = JSON.parse(text) as {
+      metadata?: { word_timing_source?: string };
       cues?: Array<{
         start?: number;
         end?: number;
@@ -3856,41 +4531,24 @@ function parseJsonCues(text: string): Cue[] {
         }>;
       }>;
     };
+    // Words spread evenly by an older pipeline are not measured times.
+    const measured = payload.metadata?.word_timing_source !== "estimated";
     return (payload.cues ?? [])
-      .map((cue, index) => ({
-        start: Number(cue.start),
-        end: Number(cue.end),
-        text: String(cue.text ?? "").trim(),
-        words: normalizeTimedWords(cue.words, String(cue.text ?? ""), `json-${index}`)
-      }))
+      .map((cue, index) => {
+        const words = normalizeTimedWords(cue.words, String(cue.text ?? ""), `json-${index}`);
+        return {
+          start: Number(cue.start),
+          end: Number(cue.end),
+          text: String(cue.text ?? "").trim(),
+          words,
+          measured: measured && words.length > 0
+        };
+      })
       .filter(isValidCue)
       .map((cue, index) => withTimedWords(cue, `json-${index}`));
   } catch {
     return [];
   }
-}
-
-function parseLrcCues(text: string): Cue[] {
-  const cues: Cue[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const matches = [...line.matchAll(/\[(\d{1,2}):(\d{2}(?:\.\d{1,3})?)\]/g)];
-    const lyric = line.replace(/\[(\d{1,2}):(\d{2}(?:\.\d{1,3})?)\]/g, "").trim();
-    for (const match of matches) {
-      cues.push({
-        start: Number(match[1]) * 60 + Number(match[2]),
-        end: Number(match[1]) * 60 + Number(match[2]) + 2.5,
-        text: lyric
-      });
-    }
-  }
-  return cues
-    .filter(isValidCue)
-    .sort((a, b) => a.start - b.start)
-    .map((cue, index, list) => ({
-      ...cue,
-      end: list[index + 1] ? Math.max(cue.start + 0.25, list[index + 1].start) : cue.end
-    }))
-    .map((cue, index) => withTimedWords(cue, `lrc-${index}`));
 }
 
 function parseBlockCues(text: string): Cue[] {

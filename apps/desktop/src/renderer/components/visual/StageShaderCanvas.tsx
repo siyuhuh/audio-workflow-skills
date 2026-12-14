@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef } from "react";
+import { SoundTap } from "../../lib/soundTap";
 import commonSource from "./stage/common.glsl?raw";
 import contourSource from "./stage/contour.glsl?raw";
 import flowSource from "./stage/flow.glsl?raw";
@@ -31,77 +32,25 @@ interface StageShaderCanvasProps {
   progress: number;
 }
 
-type CapturableMedia = HTMLMediaElement & { captureStream?: () => MediaStream };
-
-/**
- * Listens to what a media element plays without touching how it plays: a copy of its sound goes to
- * an analyser and nowhere else. Media from another origin gives a silent copy; the caller notices
- * and animates without it.
- */
-class SoundTap {
-  private context: AudioContext | null = null;
-  private analyser: AnalyserNode | null = null;
-  private element: HTMLMediaElement | null = null;
-  private bins: Uint8Array<ArrayBuffer> | null = null;
-  private failures = 0;
-
-  /** Writes the level of each band, 0 to 1, into `out`. False when there is nothing to hear. */
-  read(element: HTMLMediaElement | null, out: Float32Array): boolean {
-    if (element !== this.element) {
-      this.close();
-      this.element = element;
-      this.failures = 0;
-    }
-    if (!element || element.paused || element.readyState < 2) return false;
-    if (!this.analyser && this.failures < 3) this.open(element as CapturableMedia);
-    const analyser = this.analyser;
-    const bins = this.bins;
-    if (!analyser || !bins || !this.context) return false;
-    analyser.getByteFrequencyData(bins);
-    const perBin = this.context.sampleRate / analyser.fftSize;
-    let any = false;
-    for (let band = 0; band < BANDS; band += 1) {
-      const from = LOW_HZ * (HIGH_HZ / LOW_HZ) ** (band / BANDS);
-      const to = LOW_HZ * (HIGH_HZ / LOW_HZ) ** ((band + 1) / BANDS);
-      const first = Math.max(1, Math.floor(from / perBin));
-      const last = Math.min(bins.length - 1, Math.max(first, Math.ceil(to / perBin)));
-      let peak = 0;
-      for (let bin = first; bin <= last; bin += 1) peak = Math.max(peak, bins[bin]);
-      // Music carries less the higher it goes; without the lift the treble bands sleep.
-      const lifted = peak / 255 + 0.012 * band;
-      out[band] = peak > 0 ? Math.min(1, Math.max(0, (lifted - 0.32) / 0.68)) : 0;
-      if (peak > 0) any = true;
-    }
-    return any;
+/** The level of each band, 0 to 1, into `out`, from what `tap` hears of `element`. False when silent. */
+function readBands(tap: SoundTap, element: HTMLMediaElement | null, out: Float32Array): boolean {
+  const bins = tap.readBytes(element);
+  const perBin = tap.binHz;
+  if (!bins || !perBin) return false;
+  let any = false;
+  for (let band = 0; band < BANDS; band += 1) {
+    const from = LOW_HZ * (HIGH_HZ / LOW_HZ) ** (band / BANDS);
+    const to = LOW_HZ * (HIGH_HZ / LOW_HZ) ** ((band + 1) / BANDS);
+    const first = Math.max(1, Math.floor(from / perBin));
+    const last = Math.min(bins.length - 1, Math.max(first, Math.ceil(to / perBin)));
+    let peak = 0;
+    for (let bin = first; bin <= last; bin += 1) peak = Math.max(peak, bins[bin]);
+    // Music carries less the higher it goes; without the lift the treble bands sleep.
+    const lifted = peak / 255 + 0.012 * band;
+    out[band] = peak > 0 ? Math.min(1, Math.max(0, (lifted - 0.32) / 0.68)) : 0;
+    if (peak > 0) any = true;
   }
-
-  private open(element: CapturableMedia) {
-    try {
-      const stream = element.captureStream?.();
-      if (!stream || stream.getAudioTracks().length === 0) {
-        this.failures += 1;
-        return;
-      }
-      const context = new AudioContext();
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.5;
-      context.createMediaStreamSource(stream).connect(analyser);
-      void context.resume();
-      this.context = context;
-      this.analyser = analyser;
-      this.bins = new Uint8Array(analyser.frequencyBinCount);
-    } catch {
-      this.failures += 1;
-    }
-  }
-
-  close() {
-    void this.context?.close().catch(() => undefined);
-    this.context = null;
-    this.analyser = null;
-    this.bins = null;
-  }
+  return any;
 }
 
 function compile(gl: WebGLRenderingContext, type: number, source: string): WebGLShader | null {
@@ -173,7 +122,7 @@ export function StageShaderCanvas({ shader, mediaRef, isPlaying, progress }: Sta
       }
 
       const playing = playingRef.current;
-      const real = playing && tap.read(mediaRef.current, heard);
+      const real = playing && readBands(tap, mediaRef.current, heard);
       silent = real || !playing ? 0 : silent + 1;
       if (!real) {
         if (playing && silent > SILENT_FRAMES) {

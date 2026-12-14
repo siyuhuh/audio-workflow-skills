@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { cn } from "../../lib/cn";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -10,6 +10,8 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   selected?: boolean;
   block?: boolean;
   children?: ReactNode;
+  /** React 19 passes `ref` as a prop; it reaches the `<button>` with the rest. */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 const baseClasses =

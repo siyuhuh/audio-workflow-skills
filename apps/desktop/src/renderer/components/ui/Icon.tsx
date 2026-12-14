@@ -26,7 +26,8 @@ export type IconName =
   | "volume"
   | "volumeMute"
   | "chevronUp"
-  | "chevronDown";
+  | "chevronDown"
+  | "close";
 
 interface IconProps {
   name: IconName;
@@ -59,7 +60,8 @@ const paths: Record<IconName, string[]> = {
   volume: ["M3.5 8h2.5l3-3v10l-3-3H3.5z", "M12 7.5a3.5 3.5 0 0 1 0 5", "M13.8 5.5a6 6 0 0 1 0 9"],
   volumeMute: ["M3.5 8h2.5l3-3v10l-3-3H3.5z", "M12.5 8.5l4 4", "M16.5 8.5l-4 4"],
   chevronUp: ["M5.5 12 10 7.5 14.5 12"],
-  chevronDown: ["M5.5 8 10 12.5 14.5 8"]
+  chevronDown: ["M5.5 8 10 12.5 14.5 8"],
+  close: ["M5.5 5.5l9 9", "M14.5 5.5l-9 9"]
 };
 
 export function Icon({ name, className }: IconProps) {

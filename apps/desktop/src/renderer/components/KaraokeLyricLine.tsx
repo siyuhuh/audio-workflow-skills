@@ -1,7 +1,7 @@
 import { type CSSProperties, useMemo } from "react";
 import { motion } from "motion/react";
 import { motionDuration, motionEase } from "../lib/motion";
-import { type Cue, inferTimedWords, wordProgressForTime } from "../lib/lyrics";
+import { type Cue, inferTimedWords, sungShare, wordProgressForTime } from "../lib/lyrics";
 
 export type LyricEffect = "outline" | "sweep" | "neon" | "impact";
 export type LyricFont = "rounded" | "poster" | "serif" | "mono";
@@ -15,42 +15,30 @@ interface KaraokeLyricLineProps {
 export function KaraokeLyricLine({ cue, currentTime, effect }: KaraokeLyricLineProps) {
   const useLineSweep = Boolean(cue?.text && !/\s/.test(cue.text));
 
-  const lineProgress = useMemo(() => {
-    if (!cue) return 0;
-    const duration = Math.max(0.01, cue.end - cue.start);
-    const raw = (currentTime - cue.start) / duration;
-    if (!Number.isFinite(raw) || raw <= 0) return 0;
-    if (raw >= 1) return 1;
-    return raw;
-  }, [cue, currentTime]);
+  // Measured words move the sweep at the pace the line is sung; otherwise it is even over the line.
+  const lineProgress = useMemo(() => (cue ? sungShare(cue, currentTime) : 0), [cue, currentTime]);
 
-  const words = useMemo(
-    () =>
-      cue
-        ? cue.words?.length
-          ? cue.words
-          : inferTimedWords(cue, "active")
-        : [
-            {
-              id: "empty-cue",
-              text: "Play to start lyrics.",
-              start: 0,
-              end: 0
-            }
-          ],
-    [cue]
-  );
+  const words = useMemo(() => (cue ? (cue.words?.length ? cue.words : inferTimedWords(cue, "active")) : []), [cue]);
+
+  if (!cue) {
+    // Before the first line (or a song without lyrics) the line stays empty: the next line shows
+    // under it and the count-in dots above it, as on the TV. It keeps its height so nothing moves.
+    return (
+      <strong className="karaokeLyricLine" data-effect={effect} data-empty="true" aria-hidden="true">
+        {"\u00a0"}
+      </strong>
+    );
+  }
 
   if (useLineSweep) {
     const progressPercent = `${Math.round(lineProgress * 1000) / 10}%`;
     const style = { "--line-progress": progressPercent } as CSSProperties;
-    const text = cue?.text ?? "Play to start lyrics.";
+    const text = cue.text;
 
     return (
       <motion.strong
         className="karaokeLyricLine"
         data-effect={effect}
-        data-empty={!cue}
         data-progress="line"
         initial={{ opacity: 0, y: 18, scale: effect === "impact" ? 0.92 : 1 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -69,7 +57,6 @@ export function KaraokeLyricLine({ cue, currentTime, effect }: KaraokeLyricLineP
     <motion.strong
       className="karaokeLyricLine"
       data-effect={effect}
-      data-empty={!cue}
       data-progress="word"
       initial={{ opacity: 0, y: 18, scale: effect === "impact" ? 0.92 : 1 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}

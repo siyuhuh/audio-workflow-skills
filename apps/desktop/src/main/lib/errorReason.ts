@@ -35,13 +35,16 @@ const REASON_RULES: ReasonRule[] = [
     patterns: [/http error 429[\s\S]*sign in to confirm/i, /sign in to confirm[\s\S]*http error 429/i]
   },
   {
+    // YouTube's bot check without a 429: a signed-in account gets through, and Studio can sign
+    // in to YouTube in a window of its own.
+    reason: "auth_required",
+    actionId: "signInYoutube",
+    patterns: [/sign in to confirm/i]
+  },
+  {
     reason: "auth_required",
     actionId: "openAdvancedCookies",
-    patterns: [
-      /sign in to confirm/i,
-      /cookies are required/i,
-      /login required/i
-    ]
+    patterns: [/cookies are required/i, /login required/i]
   },
   {
     reason: "source_blocked",

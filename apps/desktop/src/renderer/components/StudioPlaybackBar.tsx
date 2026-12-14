@@ -2,6 +2,7 @@ import { type PointerEvent, type RefObject, type SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { formatClock } from "../lib/lyrics";
 import { Icon } from "./ui/Icon";
+import { Slider } from "./ui/Slider";
 
 export interface StudioPlaybackController {
   mediaRef: RefObject<HTMLMediaElement | null>;
@@ -166,8 +167,7 @@ export function StudioPlaybackBar({ controller, variant = "audio" }: StudioPlayb
           >
             <Icon name={controller.muted ? "volumeMute" : "volume"} />
           </button>
-          <input
-            type="range"
+          <Slider
             className="studioPlaybackVolumeSlider"
             min={0}
             max={1}
@@ -175,7 +175,8 @@ export function StudioPlaybackBar({ controller, variant = "audio" }: StudioPlayb
             value={controller.muted ? 0 : controller.volume}
             disabled={!hasPlayableMedia}
             aria-label={t("package:playback.volume")}
-            onChange={(event) => controller.setVolume(Number(event.target.value))}
+            valueText={`${Math.round((controller.muted ? 0 : controller.volume) * 100)}%`}
+            onChange={controller.setVolume}
           />
         </div>
       </div>

@@ -23,6 +23,13 @@ try {
   assert.equal(loaded[1].status, "failed");
   assert.match(loaded[1].error, /interrupted/);
   assert.equal(loaded[2].resultHistoryId, "history-3");
+  // 已点 (2026-12-12): a ready request stays ready; the song being sung when the app closed counts as sung.
+  saveRoomQueue(file, [...queue, { ...item, id: "song-4", status: "ready", resultHistoryId: "history-4" },
+    { ...item, id: "song-5", status: "playing", resultHistoryId: "history-5" }]);
+  const withRequests = loadRoomQueue(file);
+  assert.deepEqual(withRequests.map((row) => row.id), ["song-1", "song-2", "song-3", "song-4"]);
+  assert.equal(withRequests[3].status, "ready");
+  saveRoomQueue(file, queue);
   const original = readFileSync(file, "utf8");
   assert.throws(() => saveRoomQueue(file, [item, item]), /Duplicate/);
   assert.equal(readFileSync(file, "utf8"), original);
@@ -40,7 +47,7 @@ try {
   // A rename failure must clean only the temporary file and preserve the target.
   assert.throws(() => saveRoomQueue(root, [item]));
   assert.deepEqual(readdirSync(root), ["queue.json"]);
-  console.log("PASS: queue persistence, interrupted recovery, validation and failed-write preservation");
+  console.log("PASS: queue persistence, interrupted recovery, ready and sung requests, validation and failed-write preservation");
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

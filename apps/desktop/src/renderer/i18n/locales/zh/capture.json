@@ -32,12 +32,10 @@
     "logsPlaceholder": "任务运行时日志会显示在这里。",
     "fields": {
       "subtitleSource": "字幕来源",
-      "whisperModel": "Whisper 模型",
       "platformLanguages": "平台字幕语言",
       "browserCookies": "浏览器 cookies",
       "cookiesFile": "cookies.txt",
       "vocalSplit": "生成伴奏",
-      "keepBackingVocals": "保留伴唱（慢很多）",
       "localFallback": "本地回退",
       "keepRawVtt": "保留原始 VTT",
       "playableAudioAuto": "自动保留可播放音频",
@@ -115,6 +113,22 @@
     "write": "写入",
     "preview": "预览"
   },
+  "queue": {
+    "add": "点歌",
+    "making": "正在准备",
+    "inQueue": "已点",
+    "already": "这首已经点过了",
+    "added": "已点：{{title}}",
+    "thisSong": "这首歌",
+    "position": "第 {{count}} 首，准备好就能唱",
+    "failed": "没点上",
+    "next": "接下来 {{count}} 首",
+    "remove": "从队列里拿掉「{{title}}」",
+    "positionReady": "第 {{count}} 首",
+    "ready": "「{{title}}」准备好了",
+    "readyPlace": "在已点第 {{count}} 首",
+    "singNow": "现在唱"
+  },
   "room": {
     "processing": "正在处理 {{title}}",
     "processed": "房间请求已处理。",
@@ -144,7 +158,7 @@
     },
     "authRequired": {
       "title": "需要登录",
-      "body": "网站要求登录或验证，请先在浏览器中确认能否访问。也可以导入你有权使用的本地文件。Cookies 属于敏感登录凭据，请勿附在日志或反馈中发送。"
+      "body": "网站要先登录才给这个视频。如果是 YouTube，点「登录 YouTube」，在弹出的窗口里登录一次，之后的 YouTube 歌都会用这个登录；登录信息只存在这台电脑上。"
     },
     "sourceBlocked": {
       "title": "网站拒绝了下载请求",
@@ -205,7 +219,8 @@
       "copyLog": "复制日志",
       "openHfTokenSettings": "添加 HF Token",
       "openSeparatorModelDirSettings": "使用本地模型",
-      "dismiss": "关闭"
+      "dismiss": "关闭",
+      "signInYoutube": "登录 YouTube"
     },
     "copySuccess": {
       "command": "已复制安装命令",
@@ -256,5 +271,14 @@
     "originYoutube": "YouTube",
     "originBilibili": "Bilibili",
     "originUrl": "网址"
+  },
+  "youtubeSignIn": {
+    "retrying": "已登录 YouTube，正在重新做这首歌",
+    "done": "已登录 YouTube。再做一次这首歌就好",
+    "noBrowser": "登录 YouTube 要用 Chrome、Edge 或 Brave（Google 不让 App 里的窗口登录），这台电脑上没找到",
+    "profileDenied": "macOS 还没允许 VocalFlow Studio 读取 {{browser}} 的资料。已打开系统设置：在「完全磁盘访问权限」里打开 VocalFlow Studio。",
+    "profileBlocked": "这首已经用 {{browser}}「{{name}}」里的 YouTube 登录去下载了，YouTube 还是不让。可以在设置里换一个资料，或者过一阵再试。",
+    "profileUnreadable": "Studio 读不到 {{browser}}「{{name}}」里的 YouTube 登录，这首是没带账号去下载的。正在再读一次：系统问时输入开机密码，点「始终允许」。",
+    "inProfile": "在 {{browser}}「{{name}}」里登录 YouTube，登录好后这首会自己重新开始。"
   }
 }

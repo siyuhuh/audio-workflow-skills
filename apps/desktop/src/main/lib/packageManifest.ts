@@ -84,7 +84,12 @@ export function buildPackageManifest(args: BuildPackageManifestArgs): PackageMan
     ...(args.metadata ?? {})
   };
   if (args.options.model && metadata.whisperModel === undefined) {
-    metadata.whisperModel = args.options.model;
+    // Qwen3-ASR writes the words over Whisper small's times; whether it did is in the lyrics JSON.
+    const textOnly = args.options.model === "qwen3-asr";
+    metadata.whisperModel = textOnly ? "small" : args.options.model;
+    if (textOnly && metadata.lyricsTextModel === undefined) {
+      metadata.lyricsTextModel = args.options.model;
+    }
   }
   if (args.options.language && metadata.language === undefined) {
     metadata.language = args.options.language;

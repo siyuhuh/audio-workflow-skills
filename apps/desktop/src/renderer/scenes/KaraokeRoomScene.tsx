@@ -10,6 +10,7 @@ import {
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
+import { DEFAULT_REVERB } from "../lib/micLevels";
 import type {
   GeneratedAsset,
   PlaybackBundle,
@@ -33,14 +34,17 @@ import {
 } from "../components/MicrophoneMonitorPanel";
 import { HoverFillGroup } from "../components/ui/HoverFillGroup";
 import { type StageShader, StageShaderCanvas } from "../components/visual/StageShaderCanvas";
+import { StageTuner } from "../components/visual/StageTuner";
 import { Icon } from "../components/ui/Icon";
+import { Slider } from "../components/ui/Slider";
 import { type Cue, formatClock } from "../lib/lyrics";
 import { KEY_RANGE, mediaIsReadable, setPitch } from "../lib/pitchShift";
-import { coverInitials } from "../lib/coverInitials";
-import { mediaIdOf } from "../lib/coverImage";
+import { coverImageUrl, mediaIdOf } from "../lib/coverImage";
 import { motionDuration, motionEase } from "../lib/motion";
 import { cn } from "../lib/cn";
 import type { Translator } from "../lib/types";
+import { libraryMatches } from "../lib/librarySearch";
+import { requestStateText } from "../lib/requests";
 
 type TrackRole = "original" | "backing" | "vocal" | "custom";
 type RoomTool = "recordings" | "mixer" | "style" | "queue" | "settings";
@@ -50,6 +54,7 @@ interface PlaybackController {
   previewRef: RefObject<HTMLVideoElement | null>;
   mediaUrl: string;
   previewUrl: string;
+  previewState: PreviewState;
   mediaStatus: string;
   previewStatus: string;
   currentTime: number;
@@ -74,7 +79,12 @@ interface PlaybackController {
   onEnded: () => void;
   onSeeking: (event: SyntheticEvent<HTMLMediaElement>) => void;
   onSeeked: (event: SyntheticEvent<HTMLMediaElement>) => void;
+  onPreviewReady: () => void;
+  onPreviewError: () => void;
 }
+
+/** The MV's own state: none, loading until its first picture, ready, or failed (it then gives way to the stage). */
+type PreviewState = "none" | "loading" | "ready" | "failed";
 
 const KEY_SHIFTS_STORAGE = "vocalflow:room-key-shifts";
 
@@ -111,6 +121,8 @@ function quietSkipTarget(cues: Cue[], time: number): { to: number; intro: boolea
   const worth = time >= quietFrom && cues[next].start - quietFrom >= QUIET_MIN_SEC && time < to - QUIET_WORTH_SEC;
   return worth ? { to, intro: next === 0 } : null;
 }
+/** The stage names the next song in the last this many seconds of one (the TV's NEXT_WARN_MS). */
+const UP_NEXT_SECONDS = 20;
 const COUNT_IN_GAP_SEC = 8;
 const COUNT_IN_SEC = 3;
 
@@ -141,7 +153,14 @@ interface KaraokeRoomSceneProps {
   cues: Cue[];
   playbackBundle: PlaybackBundle;
   playbackController: PlaybackController;
-  roomQueue: RoomQueueItem[];
+  /** 已点: the songs asked for and not sung yet, in order. */
+  requests: RoomQueueItem[];
+  /** How far the request being made has got (0..1), when known. */
+  makingProgress: number | null;
+  /** What plays after this song, for the line shown near its end. */
+  upNext: { title: string; state: "ready" | "making" | "library" } | null;
+  /** The song ended and the next request is still being made: its title. */
+  awaitingTitle: string | null;
   songOptions: SongOption[];
   trackAssets: TrackAssets;
   trackRole: TrackRole;
@@ -159,9 +178,16 @@ interface KaraokeRoomSceneProps {
   onLyricEffectChange: (effect: LyricEffect) => void;
   onLyricFontChange: (font: LyricFont) => void;
   onOpenOriginalVideo: () => void;
-  onPackageChange: (historyId: string) => void;
-  onProcessRoomItem: (item: RoomQueueItem) => void | Promise<void>;
-  onRemoveRoomItem: (itemId: string) => void | Promise<void>;
+  onSingRequest: (item: RoomQueueItem) => void | Promise<void>;
+  onMoveRequest: (item: RoomQueueItem, toIndex: number) => void | Promise<void>;
+  onRetryRequest: (item: RoomQueueItem) => void | Promise<void>;
+  onRemoveRequest: (item: RoomQueueItem) => void | Promise<void>;
+  /** Puts a library song on 已点. */
+  onRequestSong: (historyId: string) => void;
+  /** Sings a library song now. */
+  onSingSong: (historyId: string) => void;
+  /** Stops waiting for a request being made and plays the library's next song. */
+  onSkipWaiting: () => void;
   onPlayNext: () => void | Promise<void>;
   onPlayPrevious: () => void | Promise<void>;
   onScriptChange: (content: string) => void;
@@ -193,11 +219,24 @@ type RecordingPhase = "idle" | "preparing" | "countdown" | "recording" | "saving
 interface RecordingMixDraft {
   vocalGain: number;
   musicGain: number;
+  reverb: number;
   vocalOffsetMs: number;
   preferBackingTrack: boolean;
   exportFormat: RecordingExportFormat;
 }
 const RECORDING_VOCAL_OFFSET_LIMIT_MS = 500;
+
+/**
+ * Where a recording's level sliders start. A mix made since takes are levelled against the music
+ * (`vocalLevelDb`) keeps its own; an older one starts again from 1.00×, 1.00× and the default reverb,
+ * because its gains were set to make up for a take that was not levelled.
+ */
+function recordingMixLevels(recording: RecordingPackage): { vocalGain: number; musicGain: number; reverb: number; levelled: boolean } {
+  const levelled = recording.mix.vocalLevelDb !== undefined;
+  return levelled
+    ? { vocalGain: recording.mix.vocalGain, musicGain: recording.mix.musicGain, reverb: recording.mix.reverb ?? 0, levelled }
+    : { vocalGain: 1, musicGain: 1, reverb: DEFAULT_REVERB, levelled };
+}
 
 function wait(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
@@ -371,7 +410,10 @@ export function KaraokeRoomScene({
   cues,
   playbackBundle,
   playbackController,
-  roomQueue,
+  requests,
+  makingProgress,
+  upNext,
+  awaitingTitle,
   songOptions,
   trackAssets,
   trackRole,
@@ -389,9 +431,13 @@ export function KaraokeRoomScene({
   onLyricEffectChange,
   onLyricFontChange,
   onOpenOriginalVideo,
-  onPackageChange,
-  onProcessRoomItem,
-  onRemoveRoomItem,
+  onSingRequest,
+  onMoveRequest,
+  onRetryRequest,
+  onRemoveRequest,
+  onRequestSong,
+  onSingSong,
+  onSkipWaiting,
   onPlayNext,
   onPlayPrevious,
   onScriptChange,
@@ -448,9 +494,12 @@ export function KaraokeRoomScene({
 
   const previousCue = activeCueIndex > 0 ? cues[activeCueIndex - 1] : null;
   const nextCue = activeCueIndex >= 0 ? cues[activeCueIndex + 1] : cues[0] ?? null;
-  const showVisualPreview = Boolean(playbackController.previewUrl);
+  // The MV is on the page from when its address is known, and counts as shown once it has a picture;
+  // until then (and when it fails) the stage stands in for it, so the Room never sits on a black screen.
+  const previewOnPage = Boolean(playbackController.previewUrl) && playbackController.previewState !== "failed";
+  const showVisualPreview = previewOnPage && playbackController.previewState === "ready";
   const showLocalVideo =
-    !showVisualPreview && playbackController.mediaUrl && isVideoPath(playbackController.mediaUrl);
+    !previewOnPage && playbackController.mediaUrl && isVideoPath(playbackController.mediaUrl);
   const cueDuration = cues.at(-1)?.end ?? 0;
   const progressMax = Math.max(
     playbackController.duration,
@@ -475,6 +524,9 @@ export function KaraokeRoomScene({
       ? true
       : null;
   const reviewMediaId = mediaIdOf(activeReview);
+  // Behind the barcode tuner: the song's video picture (the cover Home shows), dimmed.
+  const stageCover = coverImageUrl(activeReview);
+  const [stageCoverLoaded, setStageCoverLoaded] = useState<string | null>(null);
 
   useEffect(() => {
     if (!stageHasVideo || !reviewMediaId || !window.audioWorkflow?.mvLyrics) {
@@ -556,16 +608,15 @@ export function KaraokeRoomScene({
 
   const trackRoleLabel = translatedTrackRoleLabel(trackRole, t);
   const cueKey = activeCue ? `${activeCue.start}-${activeCue.end}-${activeCue.text}` : "empty-cue";
-  const queuedItems = roomQueue.filter((item) => item.status === "queued" || item.status === "running");
-  const visualizerBars = useMemo(
-    () =>
-      Array.from({ length: 24 }, (_, index) => {
-        const phase = playbackController.currentTime * (0.9 + index * 0.028) + index * 0.63;
-        const wave = Math.sin(phase) * 0.52 + Math.cos(phase * 0.68 + index) * 0.48;
-        return Math.max(0.12, Math.min(1, 0.5 + wave * 0.42));
-      }),
-    [playbackController.currentTime]
+  const [libraryFilter, setLibraryFilter] = useState("");
+  const shownSongs = useMemo(() => libraryMatches(songOptions, libraryFilter), [songOptions, libraryFilter]);
+  const requestedSongIds = useMemo(
+    () => new Set(requests.map((item) => item.resultHistoryId).filter((id): id is string => Boolean(id))),
+    [requests]
   );
+  const secondsLeft = Math.max(0, (playbackController.duration > 0 ? playbackController.duration : progressMax) - playbackController.currentTime);
+  // Near the end of a song, the stage says what comes next, as the TV does.
+  const showUpNext = Boolean(upNext && playbackController.isPlaying && secondsLeft > 0 && secondsLeft <= UP_NEXT_SECONDS);
   const toolPanelTitle =
     openTool === "recordings"
       ? t("room:recording.library")
@@ -574,13 +625,13 @@ export function KaraokeRoomScene({
       : openTool === "style"
         ? t("room:stylePanel")
         : openTool === "queue"
-          ? t("room:playlist.title")
+          ? t("room:requests.title")
           : t("room:settings");
   const toolPanelMeta =
     openTool === "recordings"
       ? t("room:recording.count", { count: recordingPackages.length })
       : openTool === "queue"
-      ? t("room:playlist.autoNext")
+      ? t("room:requests.rule")
       : openTool === "settings"
         ? trackRoleLabel
         : null;
@@ -647,8 +698,11 @@ export function KaraokeRoomScene({
         duration,
         deviceId: recordingDevice.deviceId,
         deviceLabel: recordingDevice.deviceLabel,
+        // The take is levelled against the music when it is mixed, so 1.00× each is a balanced mix;
+        // the Room's song volume is about the speakers, not the recording.
         vocalGain: 1,
-        musicGain: playbackController.muted ? 0 : playbackController.volume,
+        musicGain: playbackController.muted ? 0 : 1,
+        reverb: microphoneMonitor.reverb,
         vocalOffsetMs,
         preferBackingTrack: mainTrackRole === "backing",
         exportFormat: "m4a"
@@ -695,6 +749,7 @@ export function KaraokeRoomScene({
     activeReview.id,
     mainTrackRole,
     microphoneMonitor.devices,
+    microphoneMonitor.reverb,
     microphoneMonitor.selectedDeviceId,
     onGetRecordingMediaUrl,
     onSaveRecording,
@@ -910,6 +965,7 @@ export function KaraokeRoomScene({
 
   async function applyRecordingMix(recording: RecordingPackage) {
     const draft = recordingMixDrafts[recording.id] ?? {};
+    const levels = recordingMixLevels(recording);
     const vocalOffsetMs = clampRecordingOffset(
       draft.vocalOffsetMs ?? recording.mix.vocalOffsetMs ?? 0
     );
@@ -918,8 +974,9 @@ export function KaraokeRoomScene({
     try {
       const updatedRecording = await onUpdateRecordingMix({
         recordingPackageId: recording.id,
-        vocalGain: draft.vocalGain ?? recording.mix.vocalGain,
-        musicGain: draft.musicGain ?? recording.mix.musicGain,
+        vocalGain: draft.vocalGain ?? levels.vocalGain,
+        musicGain: draft.musicGain ?? levels.musicGain,
+        reverb: draft.reverb ?? levels.reverb,
         vocalOffsetMs,
         preferBackingTrack: draft.preferBackingTrack ?? recording.mix.preferBackingTrack,
         exportFormat: draft.exportFormat ?? recording.mix.exportFormat
@@ -1070,6 +1127,20 @@ export function KaraokeRoomScene({
     saveLyricIds(SHOWN_LYRICS_STORAGE_KEY, nextShown);
   }
 
+  // The reverb key turns it off and back on at the amount it had.
+  const reverbBeforeOffRef = useRef(DEFAULT_REVERB);
+  function toggleReverb() {
+    if (microphoneMonitor.reverb > 0) {
+      reverbBeforeOffRef.current = microphoneMonitor.reverb;
+      microphoneMonitor.setReverb(0);
+      return;
+    }
+    microphoneMonitor.setReverb(reverbBeforeOffRef.current || DEFAULT_REVERB);
+    if (!microphoneMonitor.isMonitoring) {
+      microphoneMonitor.setIsMonitoring(true);
+    }
+  }
+
   function toggleMicrophone() {
     if (microphoneMonitor.isMonitoring) {
       microphoneMonitor.setIsMonitoring(false);
@@ -1090,16 +1161,20 @@ export function KaraokeRoomScene({
       className="roomStage"
     >
       <section className="roomStageCanvas" data-lyrics-hidden={lyricsHidden}>
-        {showVisualPreview ? (
+        {previewOnPage ? (
           <video
             ref={playbackController.previewRef}
             className="roomStageMedia"
             src={playbackController.previewUrl}
+            data-ready={showVisualPreview}
             muted
             playsInline
             preload="metadata"
             onLoadedMetadata={playbackController.onLoadedMetadata}
             onDurationChange={playbackController.onDurationChange}
+            onLoadedData={playbackController.onPreviewReady}
+            onPlaying={playbackController.onPreviewReady}
+            onError={playbackController.onPreviewError}
           />
         ) : null}
 
@@ -1136,15 +1211,24 @@ export function KaraokeRoomScene({
         ) : null}
 
         {showStageVisual && stageStyle === "bars" ? (
-          <div className="roomStageFallback" data-playing={playbackController.isPlaying}>
-            <div className="roomStageOrb" aria-hidden="true">
-              <span>{coverInitials(reviewTitle, 1)}</span>
-            </div>
-            <div className="roomStageVisualizer" aria-hidden="true">
-              {visualizerBars.map((scale, index) => (
-                <span key={index} style={{ transform: `scaleY(${scale})` }} />
-              ))}
-            </div>
+          <div className="roomStageFallback" data-tuner="true">
+            {stageCover ? (
+              <img
+                key={stageCover}
+                className="roomStageCover"
+                src={stageCover}
+                alt=""
+                data-loaded={stageCoverLoaded === stageCover}
+                onLoad={() => setStageCoverLoaded(stageCover)}
+                onError={() => setStageCoverLoaded(null)}
+              />
+            ) : null}
+            <StageTuner
+              mediaRef={playbackController.mediaRef}
+              isPlaying={playbackController.isPlaying}
+              progress={playbackController.duration > 0 ? playbackController.currentTime / playbackController.duration : 0}
+              searching={Boolean(awaitingTitle)}
+            />
           </div>
         ) : null}
 
@@ -1187,6 +1271,29 @@ export function KaraokeRoomScene({
                 : t("room:recording.saving")}
             </strong>
           </div>
+        ) : null}
+
+        {awaitingTitle ? (
+          <div className="roomWaiting" role="status" aria-live="polite">
+            <span>{t("room:requests.waitingLabel")}</span>
+            <strong>{awaitingTitle}</strong>
+            <span>
+              {makingProgress !== null
+                ? t("room:requests.state.makingPercent", { percent: Math.round(makingProgress * 100) })
+                : t("room:requests.waitingHint")}
+            </span>
+            <button type="button" onClick={onSkipWaiting}>
+              {t("room:requests.skipWaiting")}
+            </button>
+          </div>
+        ) : null}
+
+        {showUpNext && upNext ? (
+          <p className="roomUpNext" role="status">
+            <span>{t("room:requests.upNext")}</span>
+            <strong>{upNext.title}</strong>
+            {upNext.state === "making" ? <span>{t("room:requests.state.making")}</span> : null}
+          </p>
         ) : null}
 
         {quietSkip ? (
@@ -1302,7 +1409,7 @@ export function KaraokeRoomScene({
               disabled={!hasPlayableMedia || recordingLocked}
               onClick={() => void onPlayNext()}
               aria-label={t("room:transport.next")}
-              title={t("room:transport.next")}
+              title={upNext ? `${t("room:transport.next")}: ${upNext.title}` : t("room:transport.next")}
               className="roomTransportButton"
             >
               <Icon name="next" />
@@ -1396,14 +1503,14 @@ export function KaraokeRoomScene({
               className="roomToolTrigger"
               data-open={openTool === "queue"}
               onClick={() => setOpenTool((current) => current === "queue" ? null : "queue")}
-              aria-label={t("room:playlist.title")}
-              title={t("room:playlist.title")}
+              aria-label={t("room:requests.title")}
+              title={t("room:requests.title")}
               aria-expanded={openTool === "queue"}
               aria-controls="roomToolPanel"
               disabled={recordingLocked}
             >
               <Icon name="menu" />
-              {queuedItems.length > 0 ? <span className="roomToolBadge">{queuedItems.length}</span> : null}
+              {requests.length > 0 ? <span className="roomToolBadge">{requests.length}</span> : null}
             </button>
 
             <button
@@ -1481,8 +1588,10 @@ export function KaraokeRoomScene({
                           const isPreviewOpen =
                             activeRecordingId === recording.id && Boolean(activeRecordingUrl);
                           const mixDraft = recordingMixDrafts[recording.id] ?? {};
-                          const draftVocalGain = mixDraft.vocalGain ?? recording.mix.vocalGain;
-                          const draftMusicGain = mixDraft.musicGain ?? recording.mix.musicGain;
+                          const savedLevels = recordingMixLevels(recording);
+                          const draftVocalGain = mixDraft.vocalGain ?? savedLevels.vocalGain;
+                          const draftMusicGain = mixDraft.musicGain ?? savedLevels.musicGain;
+                          const draftReverb = mixDraft.reverb ?? savedLevels.reverb;
                           const savedVocalOffsetMs = recording.mix.vocalOffsetMs ?? 0;
                           const draftVocalOffsetMs =
                             mixDraft.vocalOffsetMs ?? savedVocalOffsetMs;
@@ -1494,8 +1603,10 @@ export function KaraokeRoomScene({
                             recordingRenameDrafts[recording.id] ?? displayTitle;
                           const mixChanged =
                             !recording.exports[0]
+                            || !savedLevels.levelled
                             || draftVocalGain !== recording.mix.vocalGain
                             || draftMusicGain !== recording.mix.musicGain
+                            || draftReverb !== (recording.mix.reverb ?? 0)
                             || draftVocalOffsetMs !== savedVocalOffsetMs
                             || draftPreferBacking !== recording.mix.preferBackingTrack
                             || draftExportFormat !== recording.mix.exportFormat;
@@ -1625,14 +1736,14 @@ export function KaraokeRoomScene({
                                       <label>
                                         <span>{t("room:recording.vocalGain")}</span>
                                         <strong>{draftVocalGain.toFixed(2)}×</strong>
-                                        <input
-                                          type="range"
+                                        <Slider
                                           min={0}
                                           max={2}
                                           step={0.05}
                                           value={draftVocalGain}
-                                          onChange={(event) => {
-                                            const vocalGain = Number(event.currentTarget.value);
+                                          aria-label={t("room:recording.vocalGain")}
+                                          resetValue={1}
+                                          onChange={(vocalGain) => {
                                             setRecordingMixDrafts((current) => ({
                                               ...current,
                                               [recording.id]: {
@@ -1646,19 +1757,39 @@ export function KaraokeRoomScene({
                                       <label>
                                         <span>{t("room:recording.musicGain")}</span>
                                         <strong>{draftMusicGain.toFixed(2)}×</strong>
-                                        <input
-                                          type="range"
+                                        <Slider
                                           min={0}
                                           max={2}
                                           step={0.05}
                                           value={draftMusicGain}
-                                          onChange={(event) => {
-                                            const musicGain = Number(event.currentTarget.value);
+                                          aria-label={t("room:recording.musicGain")}
+                                          resetValue={1}
+                                          onChange={(musicGain) => {
                                             setRecordingMixDrafts((current) => ({
                                               ...current,
                                               [recording.id]: {
                                                 ...current[recording.id],
                                                 musicGain
+                                              }
+                                            }));
+                                          }}
+                                        />
+                                      </label>
+                                      <label title={t("room:recording.reverbHint")}>
+                                        <span>{t("room:recording.reverb")}</span>
+                                        <strong>{Math.round(draftReverb * 100)}</strong>
+                                        <Slider
+                                          min={0}
+                                          max={1}
+                                          step={0.05}
+                                          value={draftReverb}
+                                          aria-label={t("room:recording.reverb")}
+                                          onChange={(reverb) => {
+                                            setRecordingMixDrafts((current) => ({
+                                              ...current,
+                                              [recording.id]: {
+                                                ...current[recording.id],
+                                                reverb
                                               }
                                             }));
                                           }}
@@ -1671,16 +1802,16 @@ export function KaraokeRoomScene({
                                         <strong>{t("room:recording.alignment")}</strong>
                                         <span>{vocalOffsetLabel}</span>
                                       </div>
-                                      <input
-                                        type="range"
+                                      <Slider
                                         min={-RECORDING_VOCAL_OFFSET_LIMIT_MS}
                                         max={RECORDING_VOCAL_OFFSET_LIMIT_MS}
                                         step={10}
+                                        origin={0}
+                                        resetValue={0}
                                         value={draftVocalOffsetMs}
-                                        onChange={(event) => {
-                                          const vocalOffsetMs = clampRecordingOffset(
-                                            Number(event.currentTarget.value)
-                                          );
+                                        valueText={vocalOffsetLabel}
+                                        onChange={(value) => {
+                                          const vocalOffsetMs = clampRecordingOffset(value);
                                           setRecordingMixDrafts((current) => ({
                                             ...current,
                                             [recording.id]: {
@@ -1791,6 +1922,14 @@ export function KaraokeRoomScene({
                       }
                     }}
                     onToggleMic={toggleMicrophone}
+                    reverb={microphoneMonitor.reverb}
+                    onReverbChange={(amount) => {
+                      microphoneMonitor.setReverb(amount);
+                      if (amount > 0 && !microphoneMonitor.isMonitoring) {
+                        microphoneMonitor.setIsMonitoring(true);
+                      }
+                    }}
+                    onToggleReverb={toggleReverb}
                   />
                 ) : null}
 
@@ -1808,39 +1947,46 @@ export function KaraokeRoomScene({
                       <span className="roomPopoverLabel">
                         {t(lyricsChoice === null && mvShowsLyrics ? "room:lyricsVisibility.mvOwnLabel" : "room:lyricsVisibility.label")}
                       </span>
-                      <button
-                        type="button"
-                        className="roomSwitch"
-                        role="switch"
-                        aria-checked={!lyricsHidden}
-                        aria-label={t("room:lyricsVisibility.label")}
-                        data-selected={!lyricsHidden}
-                        onClick={() => setLyricsVisible(lyricsHidden)}
-                      >
-                        <span />
-                      </button>
+                      <div className="roomChoices" role="radiogroup" aria-label={t("room:lyricsVisibility.label")}>
+                        {[true, false].map((visible) => (
+                          <button
+                            key={String(visible)}
+                            type="button"
+                            role="radio"
+                            aria-checked={lyricsHidden !== visible}
+                            data-selected={lyricsHidden !== visible}
+                            onClick={() => {
+                              if (lyricsHidden === visible) {
+                                setLyricsVisible(visible);
+                              }
+                            }}
+                          >
+                            {t(visible ? "room:lyricsVisibility.show" : "room:lyricsVisibility.hide")}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <div className="roomStyleRow">
                       <span className="roomPopoverLabel">{t("room:lyricColor.label")}</span>
-                      <div className="roomSwatches" role="radiogroup" aria-label={t("room:lyricColor.label")}>
+                      <div className="roomChoices" role="radiogroup" aria-label={t("room:lyricColor.label")}>
                         {lyricColorOptions.map((value) => (
                           <button
                             key={value}
                             type="button"
                             role="radio"
                             aria-checked={lyricColor === value}
-                            aria-label={t(`room:lyricColor.${value}`)}
-                            title={t(`room:lyricColor.${value}`)}
                             data-color={value}
                             data-selected={lyricColor === value}
                             onClick={() => chooseLyricColor(value)}
-                          />
+                          >
+                            {t(`room:lyricColor.${value}`)}
+                          </button>
                         ))}
                       </div>
                     </div>
-                    <section>
+                    <div className="roomStyleRow">
                       <span className="roomPopoverLabel">{t("room:effect")}</span>
-                      <div className="roomSegments" role="radiogroup" aria-label={t("room:effect")}>
+                      <div className="roomChoices" role="radiogroup" aria-label={t("room:effect")}>
                         {lyricEffectOptions.map((value) => (
                           <button
                             key={value}
@@ -1854,10 +2000,10 @@ export function KaraokeRoomScene({
                           </button>
                         ))}
                       </div>
-                    </section>
-                    <section>
+                    </div>
+                    <div className="roomStyleRow">
                       <span className="roomPopoverLabel">{t("room:font")}</span>
-                      <div className="roomSegments" role="radiogroup" aria-label={t("room:font")}>
+                      <div className="roomChoices" role="radiogroup" aria-label={t("room:font")}>
                         {lyricFontOptions.map((value) => (
                           <button
                             key={value}
@@ -1871,10 +2017,10 @@ export function KaraokeRoomScene({
                           </button>
                         ))}
                       </div>
-                    </section>
-                    <section title={t("room:stageVisual.hint")}>
+                    </div>
+                    <div className="roomStyleRow" title={t("room:stageVisual.hint")}>
                       <span className="roomPopoverLabel">{t("room:stageVisual.label")}</span>
-                      <div className="roomSegments" role="radiogroup" aria-label={t("room:stageVisual.label")}>
+                      <div className="roomChoices" role="radiogroup" aria-label={t("room:stageVisual.label")}>
                         <button
                           type="button"
                           role="radio"
@@ -1898,70 +2044,95 @@ export function KaraokeRoomScene({
                           </button>
                         ))}
                       </div>
-                    </section>
+                    </div>
                   </div>
                 ) : null}
 
                 {openTool === "queue" ? (
-                  <div className="roomQueueList">
-                    {queuedItems.map((item) => (
-                      <div className="roomQueueItem" key={item.id}>
-                        <div>
-                          <strong>{item.title}</strong>
-                          <span>{t("room:playlist.phoneRequest")} · {item.requestedBy}</span>
-                        </div>
-                        <div>
-                          {item.status === "queued" ? (
-                            <button
-                              type="button"
-                              onClick={() => void onProcessRoomItem(item)}
-                              disabled={isRunning}
-                              aria-label={t("room:queueRun")}
-                            >
-                              <Icon name="play" />
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            onClick={() => void onRemoveRoomItem(item.id)}
-                            disabled={item.status === "running"}
-                            aria-label={t("room:queueRemove")}
-                          >
-                            <Icon name="trash" />
-                          </button>
-                        </div>
+                  <div className="roomRequests">
+                    <section className="roomRequestSection" aria-label={t("room:requests.title")}>
+                      <p className="roomRequestNow">
+                        <span>{t("room:requests.now")}</span>
+                        <strong title={reviewTitle}>{reviewTitle}</strong>
+                      </p>
+                      {requests.length ? (
+                        <ol className="roomRequestList">
+                          {requests.map((item, index) => (
+                            <li key={item.id} data-state={item.status}>
+                              <span className="roomRequestIndex">{String(index + 1).padStart(2, "0")}</span>
+                              <div className="roomRequestBody">
+                                <strong title={item.title}>{item.title}</strong>
+                                <span>{requestStateText(item, makingProgress, t)}</span>
+                              </div>
+                              <div className="roomRequestKeys">
+                                {item.status === "ready" ? (
+                                  <button type="button" onClick={() => void onSingRequest(item)} disabled={recordingLocked}>
+                                    {t("room:requests.sing")}
+                                  </button>
+                                ) : null}
+                                {item.status === "failed" ? (
+                                  <button type="button" onClick={() => void onRetryRequest(item)}>
+                                    {t("room:requests.retry")}
+                                  </button>
+                                ) : null}
+                                {index > 0 ? (
+                                  <button type="button" onClick={() => void onMoveRequest(item, 0)}>
+                                    {t("room:requests.top")}
+                                  </button>
+                                ) : null}
+                                <button type="button" onClick={() => void onRemoveRequest(item)}>
+                                  {t("room:requests.remove")}
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p className="roomRequestEmpty">{t("room:requests.empty")}</p>
+                      )}
+                    </section>
+
+                    <section className="roomRequestSection" aria-label={t("room:requests.library")}>
+                      <div className="roomLibraryHead">
+                        <span>{t("room:requests.library")}</span>
+                        <input
+                          type="search"
+                          value={libraryFilter}
+                          onChange={(event) => setLibraryFilter(event.target.value)}
+                          placeholder={t("room:requests.find")}
+                          aria-label={t("room:requests.find")}
+                        />
                       </div>
-                    ))}
-                    {songOptions.map((entry, index) => (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        className="roomSongItem"
-                        data-active={entry.id === activeReview.id}
-                        onClick={() => onPackageChange(entry.id)}
-                        disabled={recordingLocked}
-                      >
-                        <span>{String(index + 1).padStart(2, "0")}</span>
-                        <strong>{entry.title}</strong>
-                      </button>
-                    ))}
+                      <ul className="roomLibraryList">
+                        {shownSongs.map((entry) => (
+                          <li key={entry.id} data-active={entry.id === activeReview.id}>
+                            <strong title={entry.title}>{entry.title}</strong>
+                            <div className="roomRequestKeys">
+                              {entry.id === activeReview.id ? (
+                                <span>{t("room:requests.singing")}</span>
+                              ) : requestedSongIds.has(entry.id) ? (
+                                <span>{t("room:requests.inList")}</span>
+                              ) : (
+                                <button type="button" onClick={() => onRequestSong(entry.id)}>
+                                  {t("room:requests.add")}
+                                </button>
+                              )}
+                              {entry.id === activeReview.id ? null : (
+                                <button type="button" onClick={() => onSingSong(entry.id)} disabled={recordingLocked}>
+                                  {t("room:requests.sing")}
+                                </button>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                        {shownSongs.length === 0 ? <li className="roomRequestEmpty">{t("room:requests.noMatch")}</li> : null}
+                      </ul>
+                    </section>
                   </div>
                 ) : null}
 
                 {openTool === "settings" ? (
                   <div className="roomSettingsStack">
-                    <label className="roomSettingsField">
-                      <span>{t("room:song")}</span>
-                      <select
-                        value={activeReview.id}
-                        onChange={(event) => onPackageChange(event.target.value)}
-                        disabled={songOptions.length <= 1}
-                      >
-                        {songOptions.map((entry) => (
-                          <option key={entry.id} value={entry.id}>{entry.title}</option>
-                        ))}
-                      </select>
-                    </label>
                     <MicrophoneMonitorPanel monitor={microphoneMonitor} />
                     <div className="roomStageMenu">
                       <button type="button" onClick={() => { setOpenTool(null); setLyricsEditorOpen(true); }}>
@@ -2127,6 +2298,10 @@ interface RoomMixerPanelProps {
   micEnabled: boolean;
   onMicGainChange: (gain: number) => void;
   onToggleMic: () => void;
+  /** Reverb on the microphone monitor, 0–1. */
+  reverb: number;
+  onReverbChange: (amount: number) => void;
+  onToggleReverb: () => void;
 }
 
 function RoomMixerPanel({
@@ -2141,11 +2316,16 @@ function RoomMixerPanel({
   micGain,
   micEnabled,
   onMicGainChange,
-  onToggleMic
+  onToggleMic,
+  reverb,
+  onReverbChange,
+  onToggleReverb
 }: RoomMixerPanelProps) {
   const { t } = useTranslation();
   const mediaSilent = mediaMuted || mediaVolume <= 0;
-  const micSilent = !micEnabled || micGain <= 0;
+  // The voice at 0 with reverb on is "reverb only", for a voice heard straight from the sound card.
+  const micSilent = !micEnabled || (micGain <= 0 && reverb <= 0);
+  const reverbSilent = !micEnabled || reverb <= 0;
 
   return (
     <div className="roomMixer" aria-label={t("room:volumes.title")}>
@@ -2160,15 +2340,15 @@ function RoomMixerPanel({
           <Icon name={mediaSilent ? "volumeMute" : "volume"} />
         </button>
         <span>{t("room:volumes.backing")}</span>
-        <input
-          type="range"
+        <Slider
           min={0}
           max={1}
           step={0.02}
           value={mediaSilent ? 0 : mediaVolume}
           disabled={mediaDisabled}
-          onChange={(event) => onMediaVolumeChange(Number(event.currentTarget.value))}
+          onChange={onMediaVolumeChange}
           aria-label={t("room:volumes.backing")}
+          valueText={String(Math.round((mediaSilent ? 0 : mediaVolume) * 100))}
         />
         <output>{Math.round((mediaSilent ? 0 : mediaVolume) * 100)}</output>
       </div>
@@ -2216,16 +2396,38 @@ function RoomMixerPanel({
           <Icon name="mic" />
         </button>
         <span>{t("room:volumes.vocal")}</span>
-        <input
-          type="range"
+        <Slider
           min={0}
           max={1.5}
           step={0.05}
           value={micGain}
-          onChange={(event) => onMicGainChange(Number(event.currentTarget.value))}
+          onChange={onMicGainChange}
           aria-label={t("room:volumes.vocal")}
+          valueText={String(Math.round(micGain * 100))}
         />
         <output>{Math.round(micGain * 100)}</output>
+      </div>
+      <div className="roomMixerRow">
+        <button
+          type="button"
+          onClick={onToggleReverb}
+          aria-label={reverbSilent ? t("room:volumes.reverbOn") : t("room:volumes.reverbOff")}
+          aria-pressed={!reverbSilent}
+        >
+          <Icon name="spark" />
+        </button>
+        <span title={t("room:volumes.reverbHint")}>{t("room:volumes.reverb")}</span>
+        <Slider
+          min={0}
+          max={1}
+          step={0.02}
+          value={reverb}
+          onChange={onReverbChange}
+          aria-label={t("room:volumes.reverb")}
+          valueText={String(Math.round(reverb * 100))}
+          title={t("room:volumes.reverbHint")}
+        />
+        <output>{Math.round(reverb * 100)}</output>
       </div>
     </div>
   );
@@ -2270,6 +2472,15 @@ function shiftTimedText(text: string, offsetSeconds: number): string {
     (match, minuteText: string, secondText: string, fractionText = "00") => {
       const nextSeconds = Number(minuteText) * 60 + Number(secondText) + Number(`0.${fractionText}`) + offsetSeconds;
       return formatLrcTimestamp(nextSeconds, minuteText.length, fractionText.length || 2);
+    }
+  );
+
+  // The time of each word inside an LRC line (<mm:ss.xx>, enhanced LRC) moves with its line.
+  shifted = shifted.replace(
+    /<(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?>/g,
+    (match, minuteText: string, secondText: string, fractionText = "00") => {
+      const nextSeconds = Number(minuteText) * 60 + Number(secondText) + Number(`0.${fractionText}`) + offsetSeconds;
+      return `<${formatLrcTimestamp(nextSeconds, minuteText.length, fractionText.length || 2).slice(1, -1)}>`;
     }
   );
 

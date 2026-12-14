@@ -165,7 +165,7 @@ export const remoteRoomPage = `<!doctype html>
       add: "点歌", added: "已点", addedToast: "已加入：", alreadyToast: "已经在已点里了：", failed: "没点成功，再试一次。",
       link: "或者贴一个视频链接", linkNote: "新歌要在电脑上下载并分离人声，一首大约一两分钟。",
       offline: "和电脑的连接断了，正在重连…", nowIdle: "电脑上的 VocalFlow Studio", nowIdleTitle: "点一首，电脑会准备好伴奏",
-      nowRunning: "正在准备", by: " 点的", remove: "删除", close: "关闭", position: ["第 ", " 首"],
+      nowRunning: "正在准备", nowSinging: "正在唱", by: " 点的", remove: "删除", close: "关闭", position: ["第 ", " 首"],
       status: { queued: "排队中", running: "电脑正在做这首", preparing: "电脑正在做这首", ready: "可以唱了", playing: "正在唱", complete: "已完成", done: "已完成", failed: "没处理成功", canceled: "已取消" }
     },
     en: {
@@ -179,7 +179,7 @@ export const remoteRoomPage = `<!doctype html>
       add: "Add", added: "Added", addedToast: "Added: ", alreadyToast: "Already on the list: ", failed: "That did not work. Try again.",
       link: "Or paste a video link", linkNote: "The computer downloads a new song and separates the vocals, a minute or two each.",
       offline: "Lost the computer. Reconnecting…", nowIdle: "VocalFlow Studio on the computer", nowIdleTitle: "Ask for a song and the computer prepares it",
-      nowRunning: "Preparing", by: "", remove: "Remove", close: "Close", position: ["No. ", ""],
+      nowRunning: "Preparing", nowSinging: "Now singing", by: "", remove: "Remove", close: "Close", position: ["No. ", ""],
       status: { queued: "Waiting", running: "The computer is preparing it", preparing: "The computer is preparing it", ready: "Ready to sing", playing: "Playing", complete: "Done", done: "Done", failed: "Failed", canceled: "Cancelled" }
     }
   };
@@ -237,9 +237,10 @@ export const remoteRoomPage = `<!doctype html>
 
   function show(next) {
     room = next || room;
-    var queue = room.queue || [];
+    // The song being sung is shown above the list; one made by an older Studio ("complete") is not a request.
+    var queue = requests();
     var now = room.nowPlaying;
-    $("nowLabel").textContent = now ? t().nowRunning + (now.requestedBy ? "　·　" + now.requestedBy + t().by : "") : t().nowIdle;
+    $("nowLabel").textContent = now ? (now.status === "playing" ? t().nowSinging : t().nowRunning) + (now.requestedBy ? "　·　" + now.requestedBy + t().by : "") : t().nowIdle;
     $("nowTitle").textContent = now ? now.title : t().nowIdleTitle;
     $("queue").replaceChildren.apply($("queue"), queue.map(function (item, index) {
       var row = el("li");
@@ -265,9 +266,14 @@ export const remoteRoomPage = `<!doctype html>
     $("shade").hidden = true;
   }
 
+  function requests() {
+    return (room.queue || []).filter(function (item) { return item.status !== "playing" && item.status !== "complete"; });
+  }
+
   function drawSheet() {
-    var index = (room.queue || []).findIndex(function (item) { return item.id === sheetId; });
-    var item = index < 0 ? null : room.queue[index];
+    var list = requests();
+    var index = list.findIndex(function (item) { return item.id === sheetId; });
+    var item = index < 0 ? null : list[index];
     if (!item) return closeSheet();
     var remove = el("button", "bad", t().remove);
     remove.onclick = function () {

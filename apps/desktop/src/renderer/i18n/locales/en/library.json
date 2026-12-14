@@ -7,5 +7,10 @@
   "openPackage": "Open package",
   "editPackage": "Edit package",
   "continueHeader": "Pick up where you left off",
-  "sampleHeader": "Try a sample"
+  "sampleHeader": "Try a sample",
+  "found": "“{{query}}” in your songs",
+  "foundCount": "{{count}} / {{total}}",
+  "findOnline": "These are ready to sing. Press Enter to look online for more.",
+  "noneHere": "Not in your songs yet. Press Enter to look online.",
+  "alreadyHave": "{{count}} already in your songs"
 }

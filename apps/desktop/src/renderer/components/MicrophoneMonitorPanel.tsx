@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { Icon } from "./ui/Icon";
+import { Slider } from "./ui/Slider";
 
 export interface AudioInputDevice {
   deviceId: string;
@@ -11,6 +12,8 @@ export interface MicrophoneMonitorController {
   selectedDeviceId: string;
   isMonitoring: boolean;
   monitorGain: number;
+  /** Reverb added to the monitor, 0–1. */
+  reverb: number;
   noiseReduction: boolean;
   status: string;
   estimatedLatencyMs: number | null;
@@ -20,6 +23,7 @@ export interface MicrophoneMonitorController {
   setSelectedDeviceId: (deviceId: string) => void;
   setIsMonitoring: (enabled: boolean) => void;
   setMonitorGain: (gain: number) => void;
+  setReverb: (amount: number) => void;
   setNoiseReduction: (enabled: boolean) => void;
   refreshDevices: () => void;
   acquireRecordingStream: () => Promise<MediaStream>;
@@ -100,14 +104,15 @@ export function MicrophoneMonitorPanel({ monitor }: MicrophoneMonitorPanelProps)
         >
           <i style={{ transform: `scaleX(${monitor.inputLevel})` }} />
         </span>
-        <input
-          type="range"
-          min="0"
-          max="1.5"
-          step="0.05"
+        <Slider
+          min={0}
+          max={1.5}
+          step={0.05}
           value={monitor.monitorGain}
           disabled={!monitor.isMonitoring}
-          onChange={(event) => monitor.setMonitorGain(Number(event.currentTarget.value))}
+          onChange={monitor.setMonitorGain}
+          aria-label={t("room:mic.level")}
+          valueText={String(Math.round(monitor.monitorGain * 100))}
         />
       </label>
 

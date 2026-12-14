@@ -1,7 +1,9 @@
-import { useReducer, useState, type CSSProperties } from "react";
+import { useReducer, useState, type CSSProperties, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { coverInitials } from "../../lib/coverInitials";
 import { inkOn, knownTint, sampleTint } from "../../lib/coverTint";
+import { openRecord } from "../../lib/recordZoom";
+import { Icon } from "../ui/Icon";
 
 export interface RecordStackItem {
   id: string;
@@ -20,9 +22,9 @@ export interface RecordStackItem {
  * The library as a pile of records seen in real perspective. Every record lies flat: its cover is
  * printed on the top and on the underside, and its title on the front edge, in the cover's colour.
  * The eye is at a fixed height of the page, so a record above it shows its underside, one below it
- * its top, and scrolling carries each record through eye level. Pointed at, a record slides out and
- * its whole picture unrolls below its edge, in front of the pile. Nothing here runs per frame: the
- * page's scroller holds the perspective and the browser does the rest.
+ * its top, and scrolling carries each record through eye level. Pointed at, a record is drawn out
+ * of the pile, tipped towards you, with light on its cover and its shadow on the record below.
+ * Nothing here runs per frame: the page's scroller holds the perspective and the browser does the rest.
  */
 export function RecordStack({ items }: { items: RecordStackItem[] }) {
   return (
@@ -78,11 +80,22 @@ function StackRecord({ item }: { item: RecordStackItem }) {
       />
     ) : null;
 
-  const enter = canEnter ? item.onEnter : undefined;
+  // The cover that was pressed opens to fill the window on the way into the Room; a press on the
+  // title opens the cover on top.
+  const enter = canEnter
+    ? (event: MouseEvent<HTMLElement>) => {
+        const record = event.currentTarget.closest(".stackRecord");
+        const face = event.currentTarget.classList.contains("stackRecordUnder")
+          ? event.currentTarget
+          : (record?.querySelector(".stackRecordTop") ?? null);
+        openRecord(face, item.onEnter);
+      }
+    : undefined;
 
   return (
     <article className="stackRecord" role="listitem" data-loaded={loaded} data-disabled={!canEnter} style={colours}>
       <div className="stackRecordBody">
+        <div className="stackRecordShadow" aria-hidden="true" />
         <div className="stackRecordTop" aria-hidden="true" onClick={enter}>
           <span className="stackRecordInitials">{coverInitials(title)}</span>
           {picture(true)}
@@ -96,7 +109,7 @@ function StackRecord({ item }: { item: RecordStackItem }) {
             type="button"
             className="stackRecordName"
             disabled={!canEnter}
-            onClick={item.onEnter}
+            onClick={enter}
             aria-label={`${t("package:enterKaraoke")}: ${title}`}
             title={title}
           >
@@ -104,20 +117,14 @@ function StackRecord({ item }: { item: RecordStackItem }) {
           </button>
           {note ? <span className="stackRecordNote">{note}</span> : null}
           <span className="stackRecordKeys">
-            <button type="button" onClick={item.onReview}>
-              {t("library:editPackage")}
+            <button type="button" onClick={item.onReview} aria-label={t("library:editPackage")} title={t("library:editPackage")}>
+              <Icon name="sliders" />
             </button>
-            <button type="button" onClick={item.onDelete}>
-              {t("common:actions.remove")}
+            <button type="button" onClick={item.onDelete} aria-label={t("common:actions.remove")} title={t("common:actions.remove")}>
+              <Icon name="trash" />
             </button>
           </span>
         </div>
-        {/* The whole picture, unrolled in front of the pile while the record is pointed at. */}
-        {loaded ? (
-          <div className="stackRecordSheet" aria-hidden="true">
-            {picture(false)}
-          </div>
-        ) : null}
       </div>
     </article>
   );

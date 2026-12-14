@@ -1,4 +1,5 @@
 import { cn } from "../lib/cn";
+import { Icon } from "./ui/Icon";
 import type { JobStreamSnapshot } from "../lib/jobStream";
 import { formatClock } from "../lib/lyrics";
 import type { Translator } from "../lib/types";
@@ -6,6 +7,8 @@ import type { Translator } from "../lib/types";
 interface LiveJobStatusProps {
   job: JobStreamSnapshot | null;
   t: Translator;
+  /** Stops the song being made; shown while it runs, since the box may hold the next search by then. */
+  onStop?: () => void;
 }
 
 const stateLabelClasses = {
@@ -32,7 +35,7 @@ function clampFraction(value: number): number {
   return value;
 }
 
-export function LiveJobStatus({ job, t }: LiveJobStatusProps) {
+export function LiveJobStatus({ job, t, onStop }: LiveJobStatusProps) {
   if (!job) {
     return null;
   }
@@ -88,6 +91,17 @@ export function LiveJobStatus({ job, t }: LiveJobStatusProps) {
             <span className="flex-none whitespace-nowrap tabular-nums text-faint">
               {percentLabel}
             </span>
+          ) : null}
+          {onStop && (job.status === "running" || job.status === "queued") ? (
+            <button
+              type="button"
+              className="liveJobStop"
+              onClick={onStop}
+              aria-label={t("common:actions.stop")}
+              title={t("common:actions.stop")}
+            >
+              <Icon name="stop" />
+            </button>
           ) : null}
         </div>
       </div>

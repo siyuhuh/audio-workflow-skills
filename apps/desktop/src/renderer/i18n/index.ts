@@ -8,12 +8,14 @@ import enCapture from "./locales/en/capture.json";
 import enPackage from "./locales/en/package.json";
 import enRoom from "./locales/en/room.json";
 import enSettings from "./locales/en/settings.json";
+import enSetup from "./locales/en/setup.json";
 import zhCommon from "./locales/zh/common.json";
 import zhLibrary from "./locales/zh/library.json";
 import zhCapture from "./locales/zh/capture.json";
 import zhPackage from "./locales/zh/package.json";
 import zhRoom from "./locales/zh/room.json";
 import zhSettings from "./locales/zh/settings.json";
+import zhSetup from "./locales/zh/setup.json";
 
 import type { AppLocale, AudioWorkflowApi } from "../../shared/types";
 
@@ -28,7 +30,8 @@ const resources = {
     capture: enCapture,
     package: enPackage,
     room: enRoom,
-    settings: enSettings
+    settings: enSettings,
+    setup: enSetup
   },
   zh: {
     common: zhCommon,
@@ -36,7 +39,8 @@ const resources = {
     capture: zhCapture,
     package: zhPackage,
     room: zhRoom,
-    settings: zhSettings
+    settings: zhSettings,
+    setup: zhSetup
   }
 } satisfies Record<AppLocale, Record<string, ResourceLanguage>>;
 
@@ -48,7 +52,7 @@ void i18n
     supportedLngs: SUPPORTED_LOCALES as unknown as string[],
     fallbackLng: "en",
     defaultNS: "common",
-    ns: ["common", "library", "capture", "package", "room", "settings"],
+    ns: ["common", "library", "capture", "package", "room", "settings", "setup"],
     interpolation: { escapeValue: false },
     detection: {
       order: ["localStorage", "navigator", "htmlTag"],

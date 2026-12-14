@@ -22,6 +22,13 @@ white-label builds, and enterprise use.
 - Song lists by artist come from Apple's public iTunes Search API (`itunes.apple.com`, no account or key). The text typed into the search box is sent there to see whether it is an artist's name. Only names and song titles are read; no audio, artwork or preview comes from it.
 - Lyrics may come from LRCLIB (`lrclib.net`, a community catalogue of synced lyrics, no account or key). After a song's words were recognised from its audio, the song's name and artist, read from the video's title, are sent there; an entry's lyrics are used only when they fit the recording. This can be switched off in Settings. The lyrics belong to their authors and publishers and are kept only in the song's folder on the user's computer.
 
+## Models fetched on request
+
+Settings → Lyrics recognition can download a model from Hugging Face (`huggingface.co`, or the mirror set under Advanced) into the app's own cache, only when the user picks it:
+
+- `Systran/faster-whisper-medium`: OpenAI's Whisper medium (MIT) converted for faster-whisper.
+- `mlx-community/Qwen3-ASR-1.7B-8bit`: Qwen3-ASR 1.7B by the Qwen team (Apache-2.0), converted to 8-bit MLX weights. On Apple silicon only; it runs with MLX and mlx-audio (both MIT) and transformers (Apache-2.0), which the macOS Apple-silicon installers carry in their Python runtime.
+
 ## Models shipped in the installers
 
 The installers carry model files next to the app; they are not part of the source tree.
