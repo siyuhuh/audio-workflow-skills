@@ -39,10 +39,13 @@ mac:
   category: public.app-category.music
   icon: build/icon.icns
   hardenedRuntime: true
-  # These are model data and Python bytecode, not native executable code.
-  # The app resource seal still protects them; native libraries remain signed.
+  # These are model data, Python source and bytecode, and package data files, not native
+  # executable code. The app resource seal still protects them; native libraries remain signed.
+  # osx-sign signs every file `isbinaryfile` takes for binary, which includes Python source
+  # with non-ASCII text: with transformers and mlx-audio in the runtime that was about 1300
+  # `.py` files, each signed with a timestamp, which made signing take over 40 minutes.
   signIgnore:
-    - '\.(pyc|pyo|pb|onnx|pth|ckpt|npz|npy)$'
+    - '\.(py|pyi|pyc|pyo|pb|onnx|pth|ckpt|npz|npy|mat|sav|pkl|gz|bz2|dat|wav|gif|png)$'
     - '/whisper-models/[^/]+/model\.bin$'
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist

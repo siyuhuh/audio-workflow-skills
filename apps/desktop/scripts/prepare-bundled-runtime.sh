@@ -43,6 +43,17 @@ node "$script_dir/bundle-node-runtime.mjs" "$python_bin"
   "zhconv==1.4.3" \
   "audioread==3.1.0"
 
+# The sharper lyrics recogniser (Qwen3-ASR, chosen in Settings → 歌词识别) runs on MLX, which exists
+# only for Apple silicon. It brings transformers and moves huggingface_hub to 2.x and tokenizers
+# up a patch; faster-whisper and audio-separator were checked against those on 2026-12-11.
+# About 0.4 GB more on disk. Other machines do without it and Settings does not offer it there.
+if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
+  "$python_bin" -m pip install --upgrade \
+    "mlx==0.32.5" \
+    "mlx-audio==0.6.10" \
+    "transformers==5.27.0"
+fi
+
 # Wheels include development headers and bytecode caches that are not used by
 # VocalFlow at runtime. Removing them keeps the installer smaller and avoids
 # macOS code-signing exhausting its per-process file descriptor budget.
@@ -59,6 +70,10 @@ rm -rf \
 find "$site_packages" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$site_packages" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 
+# Bytecode for what a job imports, in a form that stays valid after electron-builder has
+# changed the files' times and is never rewritten inside the signed app (see the script).
+"$python_bin" -s "$script_dir/compile-bundled-runtime.py"
+
 "$python_bin" - <<'PY'
 import importlib.util
 import sys
@@ -72,5 +87,11 @@ if missing:
     raise SystemExit(f"Bundled runtime verification failed: {', '.join(missing)}")
 print(f"[runtime] Verified Python {sys.version.split()[0]} with {len(required)} required packages.")
 PY
+
+if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
+  "$python_bin" -c "from mlx_audio.stt import load; import mlx.core" \
+    || { echo "[fatal] mlx-audio does not import; the sharper lyrics recogniser would be missing." >&2; exit 1; }
+  echo "[runtime] Verified mlx-audio for the sharper lyrics recogniser."
+fi
 
 echo "[runtime] Packaged size: $(du -sh "$runtime_root" | cut -f1)"

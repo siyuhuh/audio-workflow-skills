@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { execFileSync } from "node:child_process";
@@ -49,6 +49,41 @@ function requireFile(root, relativePath, minimumBytes = 1) {
     );
   }
   return { target, bytes };
+}
+
+// Every .pyc in the runtime must be unchecked-hash (flags 1, written by
+// compile-bundled-runtime.py). A timestamp-checked one no longer matches its source once
+// electron-builder has changed the files' times, so Python ignores it and, if it may write,
+// rewrites it inside the signed app, which breaks the code seal (dev.5, 2026-12-11).
+function checkBytecode(runtimeRoot) {
+  let total = 0;
+  const stale = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const target = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(target);
+      } else if (entry.isFile() && entry.name.endsWith(".pyc")) {
+        total += 1;
+        const header = Buffer.alloc(8);
+        const fd = openSync(target, "r");
+        try {
+          readSync(fd, header, 0, 8, 0);
+        } finally {
+          closeSync(fd);
+        }
+        if (header.readUInt32LE(4) !== 1) stale.push(target);
+      }
+    }
+  };
+  walk(runtimeRoot);
+  if (stale.length > 0) {
+    throw new Error(
+      `${stale.length} of ${total} .pyc files in ${runtimeRoot} are checked against their source ` +
+        `(run scripts/compile-bundled-runtime.py on the runtime before packaging), e.g. ${stale[0]}`
+    );
+  }
+  return total;
 }
 
 function requireOneOf(root, relativePaths) {
@@ -103,10 +138,22 @@ for (const resources of resourceRoots) {
   execFileSync(python, ["-s", "-c", "import yt_dlp; import yt_dlp_ejs; from faster_whisper import WhisperModel; from audio_separator.separator import Separator; import zhconv"], {
     env: { ...process.env, PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" }, timeout: 120000, stdio: "pipe"
   });
+  // An Apple-silicon build carries MLX for the sharper lyrics recogniser (Settings → 歌词识别).
+  const machine = execFileSync(python, ["-s", "-c", "import platform, sys; print(sys.platform, platform.machine())"], {
+    env: { ...process.env, PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" }, encoding: "utf8", timeout: 15000
+  }).trim();
+  if (machine === "darwin arm64") {
+    execFileSync(python, ["-s", "-c", "from mlx_audio.stt import load; import mlx.core"], {
+      env: { ...process.env, PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" }, timeout: 120000, stdio: "pipe"
+    });
+  }
+
+  const bytecode = checkBytecode(path.join(resources, "python-runtime"));
 
   console.log(`Verified bundle contents (processing smoke test still required): ${resources}`);
   console.log(`  separator: ${separator.bytes} bytes`);
   console.log(`  whisper:   ${whisper.bytes} bytes`);
   console.log(`  python:    ${python}`);
   console.log(`  ffmpeg:    ${ffmpeg}`);
+  console.log(`  bytecode:  ${bytecode} unchecked-hash .pyc files`);
 }
