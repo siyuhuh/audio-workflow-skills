@@ -238,6 +238,7 @@ def main() -> int:
     audio_path, cleanup = prepare_audio(source, output_dir, base_name, args.save_audio)
     cleanups.append(cleanup)
     emit_progress("convert", progress=1.0, done=True)
+    heard: list[tuple[float, float, str]] | None = None
     try:
         if platform_result is not None:
             _, cues, metadata = platform_result
@@ -258,6 +259,7 @@ def main() -> int:
                                     lyrics_validation={"status": "unavailable", "error_type": type(exc).__name__})
                     print("Caption audio check unavailable; retaining unverified platform captions.", file=sys.stderr)
                 else:
+                    heard = heard_words(observed)
                     report = assess_caption_support(cues, observed)
                     if report["status"] == "mismatch" and local_fallback:
                         cues = observed
@@ -269,10 +271,16 @@ def main() -> int:
         else:
             emit_progress("transcribe", progress=0.0, message="Running speech-to-text")
             cues, metadata = transcribe(audio_path, args, preload_thread=preload_thread, title=title_hint)
+            heard = heard_words(cues)
             metadata.update(lyrics_source="local_asr", lyrics_needs_review=True)
             if args.lyrics_catalogue != "off":
                 emit_progress("transcribe", progress=0.95, message="Looking for the song's lyrics")
                 cues, metadata = with_catalogue_lyrics(cues, metadata, title_hint, probe_duration_seconds(audio_path))
+            if args.lyrics_text_model and metadata.get("lyrics_source") != "catalogue":
+                emit_progress("transcribe", progress=0.97, message="Reading the words again")
+                cues, metadata = with_text_model_lyrics(
+                    cues, metadata, audio_path, args.lyrics_text_model, probe_duration_seconds(audio_path))
+        cues, metadata = with_word_times(cues, heard, metadata)
         emit_progress("transcribe", progress=1.0, done=True)
     except SystemExit:
         emit_progress("transcribe", progress=1.0, failed=True, done=True)
@@ -361,6 +369,13 @@ def parse_args() -> argparse.Namespace:
         help="After local recognition, ask a public catalogue of synced lyrics for the song (by the name and "
         "artist in its title) and use its lyrics when the recognised words and their timing support them. "
         "The catalogue learns the song's name. Off by default.",
+    )
+    parser.add_argument(
+        "--lyrics-text-model",
+        default=None,
+        help="A Qwen3-ASR model (a folder, or a Hugging Face id already in the cache) that writes the words "
+        "again after Whisper, on Apple silicon with mlx_audio; Whisper's word times place its lines. "
+        "Used only when the catalogue gave nothing. Off by default.",
     )
     parser.add_argument("--keep-platform-subs", action="store_true", help="Keep raw subtitle files downloaded by yt-dlp.")
     parser.add_argument("--max-line-chars", type=int, default=42)
@@ -1548,23 +1563,58 @@ def should_preload_whisper(args: argparse.Namespace, is_url_input: bool) -> bool
     return False
 
 
-def resolve_faster_whisper_model(model_name: str) -> str:
-    """Use a directly bundled faster-whisper model when one is available."""
-    raw_root = os.environ.get("VOCALFLOW_WHISPER_MODEL_DIR", "").strip()
-    if not raw_root:
-        return model_name
+# Where faster-whisper fetches each model name from (its own table, kept here so a model already on
+# disk can be found without asking the network).
+FASTER_WHISPER_REPOS = {
+    "tiny": "Systran/faster-whisper-tiny",
+    "base": "Systran/faster-whisper-base",
+    "small": "Systran/faster-whisper-small",
+    "medium": "Systran/faster-whisper-medium",
+    "large-v2": "Systran/faster-whisper-large-v2",
+    "large-v3": "Systran/faster-whisper-large-v3",
+    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+}
 
-    root = Path(raw_root).expanduser()
-    # Only append a named child for simple model aliases such as "small".
+
+def complete_model_dir(folder: Path) -> bool:
+    """A folder that holds everything faster-whisper loads, so nothing is fetched."""
+    return all((folder / name).is_file() for name in ("model.bin", "config.json", "tokenizer.json"))
+
+
+def downloaded_model_dir(model_name: str) -> Path | None:
+    """A model fetched before into the Hugging Face cache (HF_HOME), newest first; None when it is not there."""
+    repo = FASTER_WHISPER_REPOS.get(model_name)
+    if repo is None:
+        return None
+    hub = os.environ.get("HF_HUB_CACHE", "").strip()
+    hub_dir = Path(hub).expanduser() if hub else Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser() / "hub"
+    snapshots = hub_dir / ("models--" + repo.replace("/", "--")) / "snapshots"
+    try:
+        found = sorted((folder for folder in snapshots.iterdir() if complete_model_dir(folder)),
+                       key=lambda folder: folder.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    return found[0] if found else None
+
+
+def resolve_faster_whisper_model(model_name: str) -> str:
+    """
+    The folder of a model that is already on this computer: bundled with the app, or fetched before.
+    Loading it from its folder never touches the network; only a model found in neither place is
+    left to faster-whisper, which fetches it.
+    """
     # Explicit paths and repository identifiers keep their normal behavior.
     if not model_name or Path(model_name).name != model_name or "/" in model_name:
         return model_name
-    candidates = [root / model_name, root]
-
-    for candidate in candidates:
-        if (candidate / "model.bin").is_file() and (candidate / "config.json").is_file():
-            return str(candidate)
-    return model_name
+    raw_root = os.environ.get("VOCALFLOW_WHISPER_MODEL_DIR", "").strip()
+    if raw_root:
+        root = Path(raw_root).expanduser()
+        for candidate in (root / model_name, root):
+            if (candidate / "model.bin").is_file() and (candidate / "config.json").is_file():
+                return str(candidate)
+    downloaded = downloaded_model_dir(model_name)
+    return str(downloaded) if downloaded is not None else model_name
 
 
 def _load_faster_whisper_model(args: argparse.Namespace) -> PreloadedWhisper:
@@ -1776,12 +1826,82 @@ def with_catalogue_lyrics(cues: list[Cue], metadata: dict, title: str, duration:
     if found is None:
         return cues, metadata
     lines, info = found
-    # Line timing only: the catalogue says when a line begins, not when each word is sung.
+    # The catalogue says when a line begins; when each word is sung comes from what recognition
+    # heard (with_word_times).
     catalogue_cues = [Cue(start, end, text) for start, end, text in lines]
     return catalogue_cues, dict(
         metadata, lyrics_source="catalogue", lyrics_needs_review=True, timing_precision="line",
         lyrics_catalogue=info, recognised_lines=len(cues),
     )
+
+
+def with_text_model_lyrics(
+    cues: list[Cue], metadata: dict, audio_path: Path, model: str, duration: float | None,
+) -> tuple[list[Cue], dict]:
+    """
+    The words written again by a second recogniser (lyrics_text_model.py) and placed on the times
+    Whisper heard its own words at; with_word_times then times them word by word. Whatever goes
+    wrong, Whisper's lyrics stay.
+    """
+    try:
+        import lyrics_text_model
+
+        if not lyrics_text_model.available():
+            print("Lyrics text model needs Apple silicon and mlx_audio; keeping Whisper's lyrics.", file=sys.stderr)
+            return cues, metadata
+        observed = [
+            (word.start, word.end, word.text) for cue in cues for word in (cue.words or [])
+        ] if cues and all(cue.words for cue in cues) else [(cue.start, cue.end, cue.text) for cue in cues]
+        found = lyrics_text_model.recognise(audio_path, model, metadata.get("language"), observed, duration)
+    except Exception as exc:  # never worth losing the song for
+        print(f"Lyrics text model unavailable; keeping Whisper's lyrics: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return cues, metadata
+    if found is None:
+        return cues, metadata
+    lines, info = found
+    return [Cue(start, end, text) for start, end, text in lines], dict(
+        metadata, lyrics_text_model=info, timing_precision="line", recognised_lines=len(cues),
+        has_word_timestamps=False, word_timing_source="none",
+    )
+
+
+def heard_words(cues: list[Cue]) -> list[tuple[float, float, str]] | None:
+    """Every word recognition heard with its time, when every line has its words."""
+    if not cues or not all(cue.words for cue in cues):
+        return None
+    return [(word.start, word.end, word.text) for cue in cues for word in cue.words or []]
+
+
+def with_word_times(
+    cues: list[Cue], heard: list[tuple[float, float, str]] | None, metadata: dict,
+) -> tuple[list[Cue], dict]:
+    """
+    The lyrics, whichever source they came from, with the moment each word is sung, taken from
+    the words recognition heard (lyrics_catalogue.word_times). A line whose words were not heard
+    keeps line timing. Without recognised words (captions used as they are) nothing changes.
+    """
+    if not heard or not cues:
+        return cues, metadata
+    try:
+        import lyrics_catalogue
+
+        timed = lyrics_catalogue.word_times(
+            [(cue.start, cue.end, cue.text) for cue in cues], heard, lyrics_catalogue.simplifier())
+    except Exception as exc:  # never worth losing the song for
+        print(f"Word timing unavailable; keeping line timing: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return cues, metadata
+    timed_cues = [
+        Cue(cue.start, cue.end, cue.text, [TimedWord(piece, start, end) for start, end, piece in words] if words else None)
+        for cue, words in zip(cues, timed)
+    ]
+    worded = sum(1 for words in timed if words)
+    metadata = dict(metadata, word_timing={"lines": worded, "of": len(cues)})
+    if worded:
+        metadata.update(has_word_timestamps=True, word_timing_source="recognised", timing_precision="word")
+    else:
+        metadata.update(has_word_timestamps=False, word_timing_source="none", timing_precision="line")
+    print(f"Word timing: {worded} of {len(cues)} lines.", file=sys.stderr)
+    return timed_cues, metadata
 
 
 def title_language_hint(title: str | None) -> str | None:
@@ -1931,6 +2051,10 @@ def transcribe_with_faster_whisper(
             )
             last_emit_at = now
     emit_progress("transcribe", progress=1.0, message="done")
+    left_out = [seg for seg in segment_list if not_sung(getattr(seg, "text", ""))]
+    if left_out:
+        print(f"Left out {len(left_out)} recognised line(s) nobody sings (subtitle credits, calls to subscribe).",
+              file=sys.stderr)
     cues = cues_from_segments(segment_list, args)
     metadata = {
         "model": args.model,
@@ -1967,9 +2091,30 @@ def cues_from_timestamped_segments(segments: Iterable[dict], args: argparse.Name
     return [cue for cue in cues if cue.text]
 
 
+# Whisper learned these from the credits and the calls to subscribe at the end of subtitled
+# videos, and writes them over silence and music, mostly after the last line of a song. Nobody
+# sings them. Matched on a recognised segment's text without spaces and punctuation, lower case.
+NOT_SUNG = re.compile("|".join((
+    r"字幕(?:by|志愿者|志願者|组|組|提供|制作|製作|翻译|翻譯|校对|校對)",
+    r"中文字幕",
+    r"优优独播剧场|優優獨播劇場|yoyotelevisionseries",
+    r"点赞|點贊|點讚|订阅|訂閱|转发|轉發|打赏|打賞|明镜与点点|明鏡與點點",
+    r"(?:感谢|感謝|谢谢|謝謝)(?:观看|觀看|收看)",
+    r"thank(?:s|you)forwatching|pleasesubscribe|subscribetomychannel|amaraorg",
+    r"^(?:作词|作詞|作曲|编曲|編曲|填词|填詞)",  # a credit is read on screen, never sung
+)))
+
+
+def not_sung(text: str) -> bool:
+    plain = re.sub(r"[\W_]+", "", text or "").lower()
+    return bool(plain) and NOT_SUNG.search(plain) is not None
+
+
 def cues_from_segments(segments: Iterable[object], args: argparse.Namespace) -> list[Cue]:
     cues: list[Cue] = []
     for segment in segments:
+        if not_sung(getattr(segment, "text", "")):
+            continue
         words = getattr(segment, "words", None)
         if words:
             cues.extend(cues_from_words(words, args.max_line_chars, args.max_line_words, args.line_gap))
@@ -2205,7 +2350,35 @@ def render_vtt(cues: list[Cue]) -> str:
 
 
 def render_lrc(cues: list[Cue]) -> str:
-    return "".join(f"[{lrc_time(cue.start)}] {cue.text}\n" for cue in cues)
+    """One line a cue; a cue timed word by word is written as enhanced LRC, each word after the
+    time it begins (see lyrics_catalogue.worded_lrc_line)."""
+    out = []
+    for cue in cues:
+        words = lrc_words(cue)
+        if words:
+            import lyrics_catalogue
+
+            out.append(lyrics_catalogue.worded_lrc_line(cue.start, words) + "\n")
+        else:
+            out.append(f"[{lrc_time(cue.start)}] {cue.text}\n")
+    return "".join(out)
+
+
+def lrc_words(cue: Cue) -> list[tuple[float, float, str]] | None:
+    """The cue's words as (start, end, piece) when the pieces give its text back. Simplified Chinese
+    is converted line by line and word by word, which can differ; then the line is cut again at
+    the same places."""
+    if not cue.words:
+        return None
+    texts = [word.text for word in cue.words]
+    if "".join(texts) != cue.text:
+        if sum(len(text) for text in texts) != len(cue.text):
+            return None
+        cut, texts = 0, []
+        for word in cue.words:
+            texts.append(cue.text[cut:cut + len(word.text)])
+            cut += len(word.text)
+    return [(word.start, word.end, text) for word, text in zip(cue.words, texts)]
 
 
 def render_txt(cues: list[Cue], metadata: dict) -> str:
@@ -2369,4 +2542,11 @@ def safe_name(value: str) -> str:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    code = main()
+    # Every file is written and every temporary folder removed by now. The speech models' native
+    # libraries (CTranslate2, onnxruntime for the voice detector) can abort while Python tears
+    # down ("recursive_mutex lock failed", seen in 2 of 20 runs with --vad-filter), which would
+    # turn a finished song into a failed job. So leave without the teardown.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code if isinstance(code, int) else 0)

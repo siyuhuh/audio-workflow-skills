@@ -6,8 +6,12 @@ Recognition hears the timing well and the words badly; the catalogue has the wor
 the timing of one particular recording. So a catalogue entry is used only when the recording here
 supports it: the recognised words must be found in it, in order, and the places where they are
 found must all sit the same distance from the catalogue's times. That distance is the one shift
-applied to every line. An entry for another song, or for a recording with other timing (a concert,
-an edit), fails one of the two and the recognised lyrics are kept.
+applied to every line. An entry for another song fails, and the recognised lyrics are kept.
+
+A recording with other timing (a concert, a cover, an edit), or an entry with plain lyrics only,
+can still lend its words: when long runs of the recognised words are found in the entry, in order,
+over most of both, each of its lines is put where its words were heard ("reading along"). Runs of
+three words or more almost never occur between two different songs, so this asks for no timing.
 
 Nothing here touches the audio. The catalogue is asked by song name and artist, which it therefore
 learns; the caller decides whether to ask.
@@ -15,6 +19,7 @@ learns; the caller decides whether to ask.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import statistics
@@ -29,8 +34,8 @@ from typing import Callable, Iterable
 API = "https://lrclib.net/api/search"
 CLIENT = "karaoke-lyrics-lookup/1.0"  # the catalogue asks clients to name themselves; no contact details
 TIMEOUT = 6.0          # seconds for one request
-MOST_QUERIES = 6       # questions asked for one song
-MOST_ENTRIES = 30      # entries tried against the recording
+MOST_QUERIES = 8       # questions asked for one song
+MOST_ENTRIES = 60      # entries tried against the recording (a few milliseconds each)
 MIN_ANCHORS = 6        # lines that must be found in the recording
 MIN_LIKENESS = 0.3     # share of words common to both, in order; recognition of singing is rough
 MIN_AGREEMENT = 0.7    # share of found lines that sit within NEAR of the common shift
@@ -38,6 +43,23 @@ MIN_PART_AGREEMENT = 0.5  # the same, for each third of the song: an edit fits a
 NEAR = 1.2             # seconds
 MOST_SHIFT = 90.0      # an MV may open with a long scene; more than this is another recording
 HEAD_ROOM = 10.0       # a line this long before the first one heard is a heading (song - artist), not sung
+# Reading along, when the timing does not fit. On a library of 54 songs, two different songs never
+# shared more than 6% of their words in runs; the same song sung again shared 40 to 90%.
+RUN = 3                # words in a row that count as found
+READ_LIKENESS = 0.3    # share of the words in such runs, common to both, in order
+READ_HEARD = 0.4       # share of the recognised words found in the entry
+READ_WRITTEN = 0.4     # share of the entry's words found in the recording
+READ_PART = 0.25       # the same in each third of the entry: a medley sings a part of a song
+STRETCH = 8            # recognised words in a row that the order left out are looked for again (a chorus sung once more)
+# The name of a part of the song in plain lyrics ("[Chorus]", "(Verse 2)", "副歌：", "Chorus x2"), not sung.
+_PARTS = r"(?:verse|chorus|pre-?chorus|bridge|intro|outro|hook|refrain|repeat|主歌|副歌|间奏|間奏|桥段|橋段|前奏|尾奏|重复|重複)"
+SECTION = re.compile(
+    rf"^\s*(?:[\[(（【]\s*{_PARTS}[^\])）】]{{0,12}}[\])）】]|{_PARTS}\s*(?:\d+|[x×]\s*\d+)?\s*[:：]?)\s*$",
+    re.I,
+)
+LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z']*")
+YEAR = re.compile(r"\s+(?:19|20)\d\d$")
+COVER = re.compile(r"[\(（\[【]\s*([^()（）\[\]【】]{1,40}?)\s+cover\s*[\)）\]】]", re.I)
 
 # Words in a video's title that are not the song or the artist.
 NOISE = re.compile(
@@ -51,6 +73,11 @@ BRACKETED = re.compile(r"[\(（\[【〔][^\)）\]】〕]*[\)）\]】〕]")
 TIME_TAG = re.compile(r"\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]")
 # One token: a CJK character, a kana, a Hangul syllable, or a run of Latin letters and digits.
 TOKEN = re.compile(r"[㐀-鿿豈-﫿]|[぀-ヿ]|[가-힯]|[a-z0-9]+(?:'[a-z]+)?")
+# The time a word begins inside a line ("enhanced" LRC): [00:33.07]<00:33.07>你<00:33.62>是…<00:38.60>
+WORD_TAG = re.compile(r"<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>")
+WORD_WINDOW = 1.5      # seconds: a word heard further than this outside its line was sung in another line
+WORD_FOUND = 0.5       # share of a line's words that must be heard for the line to be timed word by word
+WORD_GAP = 0.1         # seconds: a pause between two words at least this long is written out
 
 
 @dataclass
@@ -75,6 +102,23 @@ class Fit:
             self.anchors >= MIN_ANCHORS and self.likeness >= MIN_LIKENESS
             and self.agreement >= MIN_AGREEMENT and self.weakest >= MIN_PART_AGREEMENT
             and abs(self.shift) <= MOST_SHIFT
+        )
+
+
+@dataclass
+class Reading:
+    """How a catalogue entry's words sit on the recognised words, whatever its timing."""
+    likeness: float    # 0..1, words in runs of RUN or more common to both, in order
+    heard: float       # 0..1, share of the recognised words found in the entry
+    written: float     # 0..1, share of the entry's words found in the recording
+    weakest: float     # the share found in the worst third of the entry
+    lines: int         # the entry's lines with a word found
+
+    @property
+    def good(self) -> bool:
+        return (
+            self.lines >= MIN_ANCHORS and self.likeness >= READ_LIKENESS and self.heard >= READ_HEARD
+            and self.written >= READ_WRITTEN and self.weakest >= READ_PART
         )
 
 
@@ -142,9 +186,14 @@ def song_queries(title: str) -> list[dict]:
     """
     title = strip_file_parts(title)
     pairs: list[tuple[str, str]] = []   # (song, artist); an empty artist asks by song alone
+    last: list[str] = []                # names asked alone after everything else: they bring many entries
 
     def add(track: str, artist: str = "") -> None:
         track, artist = track.strip(), artist.strip()
+        # "Yesterday, 1973": the year is when it was filmed, not part of the name.
+        bare = YEAR.sub("", track)
+        if bare and bare != track:
+            add(bare, artist)
         if track and len(track) <= 40 and len(artist) <= 24 and (track, artist) not in pairs:
             pairs.append((track, artist))
 
@@ -164,12 +213,22 @@ def song_queries(title: str) -> list[dict]:
             for track, artist in ((parts[1], parts[0]), (parts[0], parts[1])):
                 for name in spellings(track)[:2]:
                     add(name, spellings(artist)[0])
+            # "Creep (Radiohead cover)": the song is in the catalogue under the one who sang it first.
+            if cover:
+                add(spellings(parts[1])[0], cover.group(1))
+            # By name alone, for a singer the catalogue does not have: reading along tells the song.
+            # Not for one Latin word of a title guessed apart ("Twenty Three"): alone it is noise.
+            # A Chinese name guessed apart ("思凡 林宥嘉") is still asked: the catalogue may spell the singer otherwise.
+            last.extend(spellings(track)[0] for track in (parts[1], parts[0])
+                        if not (guessed and LATIN_WORD.fullmatch(track)))
 
     quoted = QUOTED.search(title)
+    cover = COVER.search(title)
     # "artist - song", "song - artist", "song artist"; quoted words there are a line of the lyrics.
     parts = [tidy(QUOTED.sub(" ", part)) for part in re.split(r"\s+[-–—]\s+|\s*[|｜]\s*|(?<=[^\x00-\x7f])-(?=[^\x00-\x7f])", title)]
     parts = [part for index, part in enumerate(parts) if part and (index == 0 or part != parts[index - 1])]
-    if len(parts) == 1 and len(parts[0].split(" ")) == 2 and not quoted:
+    guessed = len(parts) == 1 and len(parts[0].split(" ")) == 2 and not quoted
+    if guessed:
         parts = parts[0].split(" ")
     # 《》 always holds the song's name. Other quotes may hold a line of it, so a title that also
     # reads as "artist - song" is asked that way first.
@@ -189,6 +248,11 @@ def song_queries(title: str) -> list[dict]:
     plain = tidy(title)
     if plain and not quoted:
         queries.append({"q": plain[:80]})
+    asked = {query.get("track_name") for query in queries if "artist_name" not in query}
+    for name in last:
+        if name and len(name) <= 40 and name not in asked:
+            asked.add(name)
+            queries.append({"track_name": name})
     return queries
 
 
@@ -197,11 +261,18 @@ def ask(query: dict, opener: Callable[..., object] = urllib.request.urlopen) -> 
     request = urllib.request.Request(
         API + "?" + urllib.parse.urlencode(query), headers={"User-Agent": CLIENT, "Accept": "application/json"}
     )
-    try:
-        with opener(request, timeout=TIMEOUT) as response:
-            rows = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, OSError, ValueError):
-        return []
+    rows: object = None
+    # An answer cut off on the way (seen from this network: IncompleteRead) is asked for once more.
+    for attempt in range(2):
+        try:
+            with opener(request, timeout=TIMEOUT) as response:
+                rows = json.loads(response.read().decode("utf-8"))
+            break
+        except (http.client.HTTPException, ConnectionError) as exc:
+            if attempt or isinstance(exc, ConnectionRefusedError):
+                return []
+        except (urllib.error.URLError, OSError, ValueError):
+            return []
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
@@ -212,7 +283,7 @@ def parse_lrc(text: str) -> list[Line]:
         tags = TIME_TAG.findall(raw)
         if not tags:
             continue
-        words = TIME_TAG.sub("", raw).strip()
+        words = WORD_TAG.sub("", TIME_TAG.sub("", raw)).strip()
         for minutes, seconds in tags:
             lines.append(Line(int(minutes) * 60 + float(seconds.replace(":", ".")), words))
     return sorted(lines, key=lambda line: line.start)
@@ -313,6 +384,241 @@ def shifted(entry: list[Line], shift: float, duration: float | None, first: floa
     return out
 
 
+def entry_texts(row: dict) -> list[str]:
+    """An entry's sung lines in order: from its synced lyrics, else its plain ones, without the names of parts."""
+    if row.get("syncedLyrics"):
+        texts = [line.text for line in parse_lrc(row["syncedLyrics"])]
+    else:
+        texts = (row.get("plainLyrics") or "").splitlines()
+    return [text.strip() for text in texts if text.strip() and not SECTION.match(text)]
+
+
+def _common(written: list[str], heard: list[str], low: int, high: int) -> list[tuple[int, int, int]]:
+    """(place in written, place in heard, length) of the runs common to `written` and heard[low:high], in order."""
+    matcher = SequenceMatcher(None, written, heard[low:high], autojunk=False)
+    return [(block.a, block.b + low, block.size) for block in matcher.get_matching_blocks() if block.size]
+
+
+def read_along(
+    observed: list[tuple[float, float, str]], texts: list[str], convert: Callable[[str], str] = identity,
+    duration: float | None = None,
+) -> tuple[Reading, list[tuple[float, float, str]]]:
+    """
+    Lays an entry's lines over the recognised words by their words alone. Returns how well they
+    agree and the lines as (start, end, text) on this recording's clock: a line begins where its
+    first word found was heard, less the words before it; a line not heard between two that were
+    is spread over the time between them when there is room to sing it.
+    """
+    heard, heard_at = timed_tokens(observed, convert)
+    sung = [text for text in texts if text and not credit(text)]
+    written: list[str] = []
+    line_of: list[int] = []
+    place_in: list[int] = []
+    for number, text in enumerate(sung):
+        for place, word in enumerate(tokens(text, convert)):
+            written.append(word)
+            line_of.append(number)
+            place_in.append(place)
+    if not heard or not written:
+        return Reading(0.0, 0.0, 0.0, 0.0, 0), []
+    gaps = [later - earlier for earlier, later in zip(heard_at, heard_at[1:]) if 0.05 < later - earlier < 1.5]
+    pace = statistics.median(gaps) if gaps else 0.35
+
+    in_order = _common(written, heard, 0, len(heard))
+    runs = [block for block in in_order if block[2] >= RUN]
+    found_heard = [False] * len(heard)
+    found_written = [False] * len(written)
+    for a, b, size in runs:
+        found_written[a: a + size] = [True] * size
+        found_heard[b: b + size] = [True] * size
+    # Stretches of the recording the order left out (a chorus sung more often than written, an
+    # encore of a verse) are looked for anywhere in the entry.
+    again: list[list[tuple[int, int, int]]] = []
+    index = 0
+    while index < len(heard):
+        if found_heard[index]:
+            index += 1
+            continue
+        end = index
+        while end < len(heard) and not found_heard[end]:
+            end += 1
+        if end - index >= STRETCH:
+            more = [block for block in _common(written, heard, index, end) if block[2] >= RUN]
+            if more:
+                again.append(more)
+                for _, b, size in more:
+                    found_heard[b: b + size] = [True] * size
+        index = end
+    third = max(len(written) // 3, 1)
+    parts = [found_written[:third], found_written[third: 2 * third], found_written[2 * third:]]
+    reading = Reading(
+        likeness=2.0 * sum(size for _, _, size in runs) / (len(written) + len(heard)),
+        heard=sum(found_heard) / len(heard),
+        written=sum(found_written) / len(written),
+        weakest=min(sum(part) / len(part) for part in parts if part),
+        lines=len({line_of[a + step] for group in [runs, *again] for a, _, size in group for step in range(size)}),
+    )
+
+    def begun(blocks) -> dict[int, float]:
+        """When each line with a word in `blocks` begins, from the first of its words found."""
+        starts: dict[int, float] = {}
+        for a, b, size in blocks:
+            for step in range(size):
+                line = line_of[a + step]
+                if line not in starts:
+                    starts[line] = heard_at[b + step] - place_in[a + step] * pace
+        return starts
+
+    def length(line: int) -> float:
+        return max(len(tokens(sung[line], convert)), 1) * pace
+
+    # Pairs of words found in order are good enough to time a line by, inside the order.
+    starts = begun([block for block in in_order if block[2] >= 2])
+    known = sorted(starts)
+    for left, right in zip(known, known[1:]):
+        missing = list(range(left + 1, right))
+        begin = starts[left] + length(left)
+        room = starts[right] - begin
+        if missing and room >= 0.5 * sum(length(line) for line in missing):
+            for step, line in enumerate(missing):
+                starts[line] = begin + room * step / len(missing)
+    placed = [(start, line) for line, start in starts.items()]
+    for blocks in again:
+        placed += [(start, line) for line, start in begun(blocks).items()]
+    kept: list[tuple[float, str]] = []
+    for start, line in sorted(placed):
+        start = max(start, 0.0)
+        if (duration and start > duration) or (kept and start - kept[-1][0] < 0.4):
+            continue
+        kept.append((start, sung[line]))
+    lines: list[tuple[float, float, str]] = []
+    for index, (start, text) in enumerate(kept):
+        following = kept[index + 1][0] if index + 1 < len(kept) else start + 6.0
+        end = min(following, start + 12.0)
+        if duration:
+            end = min(end, duration)
+        lines.append((start, max(end, start + 0.5), text))
+    return reading, lines
+
+
+def pieces(text: str) -> list[tuple[str, str]]:
+    """
+    A line cut into what is sung one at a time: each piece is a token (a CJK character, a kana, a
+    Hangul syllable, a Latin word) with the spaces and punctuation that follow it, so that the
+    pieces put together give the line back. Each comes with its token, lower case, for matching.
+    """
+    lowered = text.lower()
+    if len(lowered) != len(text):
+        return []
+    found = list(TOKEN.finditer(lowered))
+    out = []
+    for index, match in enumerate(found):
+        begin = 0 if index == 0 else match.start()
+        end = found[index + 1].start() if index + 1 < len(found) else len(text)
+        out.append((text[begin:end], match.group()))
+    return out
+
+
+def word_times(
+    lines: list[tuple[float, float, str]], heard: list[tuple[float, float, str]],
+    convert: Callable[[str], str] = identity,
+) -> list[list[tuple[float, float, str]] | None]:
+    """
+    When each word of each line is sung, from the words recognition heard with their times. The
+    lines' words are found among the heard ones in order (in runs of two or more, within
+    WORD_WINDOW of their line); a word found takes the time it was heard at, and the words
+    between two found ones share the time between them. A line with less than WORD_FOUND of its
+    words heard gets None and keeps line timing: an even sweep is better than a wrong one. A word
+    is (start, end, piece); the pieces of a line put together give its text (see `pieces`).
+    """
+    heard_keys: list[str] = []
+    heard_at: list[tuple[float, float]] = []
+    for start, end, text in heard:
+        found = tokens(text, convert)
+        span = max(end - start, 0.0)
+        for index, key in enumerate(found):
+            heard_keys.append(key)
+            heard_at.append((start + span * index / len(found), start + span * (index + 1) / len(found)))
+    cut = [pieces(text) for _, _, text in lines]
+    keys: list[str] = []
+    owner: list[tuple[int, int]] = []
+    for number, line_pieces in enumerate(cut):
+        for place, (_, key) in enumerate(line_pieces):
+            keys.append(convert(key).lower())
+            owner.append((number, place))
+    matched: list[dict[int, tuple[float, float]]] = [{} for _ in lines]
+    if keys and heard_keys:
+        for a, b, size in SequenceMatcher(None, keys, heard_keys, autojunk=False).get_matching_blocks():
+            if size < 2:
+                continue
+            for step in range(size):
+                number, place = owner[a + step]
+                start, end, _ = lines[number]
+                at = heard_at[b + step]
+                if start - WORD_WINDOW <= at[0] <= end + WORD_WINDOW:
+                    matched[number][place] = at
+    lengths = [end - start for start, end in heard_at if 0.05 < end - start < 2.0]
+    pace = min(max(statistics.median(lengths), 0.15), 0.8) if lengths else 0.35
+
+    out: list[list[tuple[float, float, str]] | None] = []
+    for number, (line_start, line_end, _) in enumerate(lines):
+        count = len(cut[number])
+        found = sorted(matched[number])
+        if count == 0 or len(found) < max(2, WORD_FOUND * count):
+            out.append(None)
+            continue
+        starts: list[float] = [0.0] * count
+        ends: list[float | None] = [None] * count
+        for place in found:
+            starts[place], ends[place] = matched[number][place]
+        first, last = found[0], found[-1]
+        lead = max(line_start, starts[first] - pace * first)
+        for place in range(first):
+            starts[place] = lead + (starts[first] - lead) * place / first
+        for left, right in zip(found, found[1:]):
+            missing = right - left - 1
+            # The words not heard are sung after the one before them ends, when there is room.
+            begin = ends[left] if missing and starts[right] - (ends[left] or 0.0) >= 0.1 * missing else None
+            for place in range(left + 1, right):
+                if begin is not None:
+                    starts[place] = begin + (starts[right] - begin) * (place - left - 1) / missing
+                else:
+                    starts[place] = starts[left] + (starts[right] - starts[left]) * (place - left) / (right - left)
+        for place in range(last + 1, count):
+            starts[place] = (ends[last] or starts[last]) + pace * (place - last - 1)
+        ceiling = max(line_end, line_start)
+        words: list[tuple[float, float, str]] = []
+        previous = line_start
+        for place in range(count):
+            start = min(max(starts[place], previous), ceiling)
+            following = min(max(starts[place + 1], start), ceiling) if place + 1 < count else None
+            end = ends[place] if ends[place] is not None else (following if following is not None else start + pace)
+            if following is not None:
+                end = min(end, following)
+            end = min(max(end, start), ceiling)
+            words.append((round(start, 3), round(end, 3), cut[number][place][0]))
+            previous = start
+        out.append(words)
+    return out
+
+
+def lrc_clock(seconds: float) -> str:
+    minutes, rest = divmod(round(max(seconds, 0.0), 2), 60)
+    return f"{int(minutes):02d}:{rest:05.2f}"
+
+
+def worded_lrc_line(start: float, words: list[tuple[float, float, str]]) -> str:
+    """One line of enhanced LRC: each word after the time it begins, and the end of the last word
+    (and of any word followed by a pause) after it."""
+    out = [f"[{lrc_clock(start)}]"]
+    for index, (begin, end, piece) in enumerate(words):
+        out.append(f"<{lrc_clock(begin)}>{piece}")
+        following = words[index + 1][0] if index + 1 < len(words) else None
+        if following is None or following - end >= WORD_GAP:
+            out.append(f"<{lrc_clock(end)}>")
+    return "".join(out)
+
+
 def find(
     title: str,
     observed: list[tuple[float, float, str]],
@@ -328,53 +634,78 @@ def find(
     convert = convert or simplifier()
     seen: set[object] = set()
     best: tuple[Fit, dict, list[Line]] | None = None
+    best_read: tuple[Reading, dict, list[tuple[float, float, str]]] | None = None
     tried = 0
     for query in song_queries(title):
         for row in ask(query, opener):
-            key = row.get("id") or row.get("syncedLyrics")
-            if key in seen or not row.get("syncedLyrics"):
+            key = row.get("id") or row.get("syncedLyrics") or row.get("plainLyrics")
+            if key in seen or row.get("instrumental") or not (row.get("syncedLyrics") or row.get("plainLyrics")):
                 continue
             seen.add(key)
             if tried >= MOST_ENTRIES:
                 break
             tried += 1
-            entry = parse_lrc(row["syncedLyrics"])
-            result = fit(observed, entry, convert)
-            if result.good and (best is None or (result.agreement, result.likeness) > (best[0].agreement, best[0].likeness)):
-                best = (result, row, entry)
-        # A good entry from the more exact question is not second-guessed with a vaguer one.
+            if row.get("syncedLyrics"):
+                entry = parse_lrc(row["syncedLyrics"])
+                result = fit(observed, entry, convert)
+                if result.good and (best is None or (result.agreement, result.likeness) > (best[0].agreement, best[0].likeness)):
+                    best = (result, row, entry)
+            if best is None:
+                reading, read_lines = read_along(observed, entry_texts(row), convert, duration)
+                if reading.good and (best_read is None or (reading.likeness, reading.heard) > (best_read[0].likeness, best_read[0].heard)):
+                    best_read = (reading, row, read_lines)
+        # A good entry from the more exact question is not second-guessed with a vaguer one. Words
+        # read along are worth a vaguer question still: one of its entries may also fit in time.
         if best is not None:
             break
-    if best is None:
+    if best is not None:
+        result, row, entry = best
+        lines = shifted(entry, result.shift, duration, result.first)
+        info = {
+            "provider": "lrclib",
+            "id": row.get("id"),
+            "track": row.get("trackName"),
+            "artist": row.get("artistName"),
+            "timing": "catalogue",
+            "shift_seconds": round(result.shift, 2),
+            "likeness": round(result.likeness, 2),
+            "agreement": round(result.agreement, 2),
+            "weakest_part": round(result.weakest, 2),
+            "anchors": result.anchors,
+        }
+        how = f"shift {info['shift_seconds']:+.2f}s, {result.anchors} lines found, {round(result.agreement * 100)}% agree"
+    elif best_read is not None:
+        reading, row, lines = best_read
+        info = {
+            "provider": "lrclib",
+            "id": row.get("id"),
+            "track": row.get("trackName"),
+            "artist": row.get("artistName"),
+            # The catalogue's words, each line where recognition heard it.
+            "timing": "recognised",
+            "likeness": round(reading.likeness, 2),
+            "heard_found": round(reading.heard, 2),
+            "written_found": round(reading.written, 2),
+            "weakest_part": round(reading.weakest, 2),
+            "anchors": reading.lines,
+        }
+        how = f"read along, {round(reading.heard * 100)}% of the recognised words found, {reading.lines} lines"
+    else:
         log(f"Lyrics catalogue: nothing that fits this recording ({tried} entries tried).")
         return None
-    result, row, entry = best
-    lines = shifted(entry, result.shift, duration, result.first)
     if len(lines) < MIN_ANCHORS:
         return None
-    info = {
-        "provider": "lrclib",
-        "id": row.get("id"),
-        "track": row.get("trackName"),
-        "artist": row.get("artistName"),
-        "shift_seconds": round(result.shift, 2),
-        "likeness": round(result.likeness, 2),
-        "agreement": round(result.agreement, 2),
-        "weakest_part": round(result.weakest, 2),
-        "anchors": result.anchors,
-    }
-    log(
-        f"Lyrics catalogue: {info['track']!r} by {info['artist']!r}, shift {info['shift_seconds']:+.2f}s, "
-        f"{result.anchors} lines found, {round(result.agreement * 100)}% agree, likeness {info['likeness']}."
-    )
+    log(f"Lyrics catalogue: {info['track']!r} by {info['artist']!r}, {how}, likeness {info['likeness']}.")
     return lines, info
 
 
-def render_lrc(lines: list[tuple[float, float, str]]) -> str:
+def render_lrc(
+    lines: list[tuple[float, float, str]], words: list[list[tuple[float, float, str]] | None] | None = None,
+) -> str:
     out = []
-    for start, _, text in lines:
-        minutes, seconds = divmod(max(start, 0.0), 60)
-        out.append(f"[{int(minutes):02d}:{seconds:05.2f}]{text}")
+    for index, (start, _, text) in enumerate(lines):
+        timed = words[index] if words and index < len(words) else None
+        out.append(worded_lrc_line(start, timed) if timed else f"[{lrc_clock(start)}]{text}")
     return "\n".join(out) + "\n"
 
 
@@ -530,8 +861,9 @@ def main(argv: list[str]) -> int:
         heard_text = "".join(text for _, _, text in observed)
         if re.search(r"[\u3400-\u9fff]", heard_text) and convert(heard_text) == heard_text:
             lines = [(start, end, convert(text)) for start, end, text in lines]
-        print(f"OK  {media_id:13} {song['title'][:40]:40} -> {info['track']} / {info['artist']}  "
-              f"shift {info['shift_seconds']:+.1f}s  {round(info['agreement'] * 100)}% of {info['anchors']} lines")
+        how = (f"shift {info['shift_seconds']:+.1f}s  {round(info['agreement'] * 100)}% of {info['anchors']} lines"
+               if info["timing"] == "catalogue" else f"read along  {round(info['heard_found'] * 100)}% heard, {info['anchors']} lines")
+        print(f"OK  {media_id:13} {song['title'][:40]:40} -> {info['track']} / {info['artist']}  {how}")
         if not args.write:
             continue
         for path in files:

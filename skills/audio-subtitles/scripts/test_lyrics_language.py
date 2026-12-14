@@ -122,5 +122,55 @@ class WordJoiningTests(unittest.TestCase):
                          ["don't go"])
 
 
+
+class NotSungTests(unittest.TestCase):
+    """Lines Whisper makes up over silence are left out; sung lines that look a little like them stay."""
+
+    def segment(self, text: str, start: float = 0.0) -> SimpleNamespace:
+        return SimpleNamespace(text=text, start=start, end=start + 2, words=None)
+
+    def test_made_up_lines_are_left_out(self):
+        made_up = [
+            "字幕by索兰娅", "中文字幕志愿者李宗盛", "字幕志愿者 杨茜茜", "优优独播剧场—— YoYo Television Series Exclusive",
+            "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目", "感谢观看", "Thank you for watching!", "作词：李宗盛 作曲：李宗盛",
+        ]
+        for text in made_up:
+            self.assertTrue(pipeline.not_sung(text), text)
+
+    def test_sung_lines_stay(self):
+        sung = ["谢谢你的爱", "谢谢", "我们是对方特别的人", "Thank you for the music", "Exclusive love", "消失在这茫茫的天际", ""]
+        for text in sung:
+            self.assertFalse(pipeline.not_sung(text), text)
+
+    def test_cues_are_made_without_them(self):
+        args = SimpleNamespace(max_line_chars=24, max_line_words=8, line_gap=1.0)
+        segments = [self.segment("消失在这茫茫的天际", 10.0), self.segment("字幕by索兰娅", 120.0)]
+        self.assertEqual([cue.text for cue in pipeline.cues_from_segments(segments, args)], ["消失在这茫茫的天际"])
+
+
+class WordTimingTests(unittest.TestCase):
+    def test_catalogue_lines_are_timed_by_what_was_heard(self):
+        heard = [(10.2, 10.6, "你"), (10.6, 11.0, "是"), (11.0, 11.8, "我"), (11.8, 12.3, "最")]
+        cues, metadata = pipeline.with_word_times([pipeline.Cue(10.0, 16.0, "你是我最")], heard, {})
+        self.assertEqual([(word.text, word.start) for word in cues[0].words],
+                         [("你", 10.2), ("是", 10.6), ("我", 11.0), ("最", 11.8)])
+        self.assertEqual(metadata["timing_precision"], "word")
+        self.assertEqual(metadata["word_timing"], {"lines": 1, "of": 1})
+        self.assertEqual(pipeline.render_lrc(cues),
+                         "[00:10.00]<00:10.20>你<00:10.60>是<00:11.00>我<00:11.80>最<00:12.30>\n")
+
+    def test_without_heard_words_nothing_changes(self):
+        cues = [pipeline.Cue(1.0, 2.0, "一句")]
+        self.assertEqual(pipeline.with_word_times(cues, None, {}), (cues, {}))
+        self.assertEqual(pipeline.render_lrc(cues), "[00:01.00] 一句\n")
+
+    def test_a_line_simplified_apart_from_its_words_is_cut_again(self):
+        words = [pipeline.TimedWord("乾", 1.0, 1.5), pipeline.TimedWord("隆", 1.5, 2.0)]
+        cue = pipeline.Cue(1.0, 3.0, "乾隆", words)
+        self.assertEqual(pipeline.lrc_words(pipeline.Cue(1.0, 3.0, "干隆", words)), [(1.0, 1.5, "干"), (1.5, 2.0, "隆")])
+        self.assertEqual(pipeline.lrc_words(cue), [(1.0, 1.5, "乾"), (1.5, 2.0, "隆")])
+        self.assertIsNone(pipeline.lrc_words(pipeline.Cue(1.0, 3.0, "三个字", words)))
+
+
 if __name__ == "__main__":
     unittest.main()

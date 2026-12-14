@@ -964,7 +964,10 @@ final class KaraokePlayerService: ObservableObject {
             guard !matches.isEmpty else { continue }
 
             let textStart = matches.last?.range.upperBound ?? 0
-            let text = String(line[String.Index(utf16Offset: textStart, in: line)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Word times inside the line (<mm:ss.xx>, enhanced LRC since 2026-12-11) are not shown.
+            let text = String(line[String.Index(utf16Offset: textStart, in: line)...])
+                .replacingOccurrences(of: #"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
 
             for match in matches {

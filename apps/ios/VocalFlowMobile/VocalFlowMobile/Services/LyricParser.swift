@@ -71,7 +71,10 @@ enum LyricParser {
                     let value = String(line[fractionRange])
                     fraction = (Double(value) ?? 0) / pow(10, Double(value.count))
                 }
-                let text = String(line[textRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                // Word times inside the line (<mm:ss.xx>, enhanced LRC since 2026-12-11) are not shown.
+                let text = String(line[textRange])
+                    .replacingOccurrences(of: #"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty {
                     entries.append((minutes * 60 + seconds + fraction, text))
                 }
