@@ -131,6 +131,20 @@ class OnlineMvTest(unittest.TestCase):
         self.assertEqual(self.json(f"/api/songs/{YOUTUBE}/mv?wait=5")["status"], "ready")
         self.assertEqual(self.lookups, 2)
 
+    def test_a_forgotten_mv_is_looked_up_when_its_bytes_are_asked_for(self) -> None:
+        # As after a restart: the player asks for bytes of an MV the server has no address for. The
+        # first ask starts a lookup (and gets 404 unless it has already ended); a later ask gets the bytes.
+        deadline = time.time() + 5
+        while True:
+            try:
+                with self.get(f"/media/{YOUTUBE}/mv", "bytes=1000-1999") as answer:
+                    self.assertEqual(answer.read(), PICTURE[1000:2000])
+                break
+            except urllib.error.HTTPError:
+                self.assertLess(time.time(), deadline)
+                time.sleep(0.05)
+        self.assertEqual(self.lookups, 1)
+
     def test_a_song_without_an_mv_is_not_asked_about_again_at_once(self) -> None:
         tv.Handler.videos.look_up = lambda page: None
         self.assertEqual(self.json(f"/api/songs/{YOUTUBE}/mv?wait=5"), {"status": "none"})
@@ -228,6 +242,20 @@ class KeptMvTest(unittest.TestCase):
                                                            headers={"Range": "bytes=50000-50009"})) as answer:
             self.assertEqual(answer.status, 206)
             self.assertEqual(answer.read(), PICTURE[50000:50010])
+        self.assertEqual(self.lookups, 0)
+
+    def test_a_saved_mv_plays_after_a_restart_without_being_asked_for_first(self) -> None:
+        self.assertEqual(self.json(f"/api/songs/{YOUTUBE}/mv?wait=5")["status"], "ready")
+        self.wait_for_the_file()
+        self.server.shutdown()
+        self.server.server_close()
+        self.lookups = 0
+        self.start(limit_mb=1)
+        # The Room's or the TV's player goes on with the next range, straight from the file.
+        with urllib.request.urlopen(urllib.request.Request(self.url + f"/media/{YOUTUBE}/mv",
+                                                           headers={"Range": "bytes=60000-60009"})) as answer:
+            self.assertEqual(answer.status, 206)
+            self.assertEqual(answer.read(), PICTURE[60000:60010])
         self.assertEqual(self.lookups, 0)
 
     def test_nothing_is_kept_with_a_limit_of_zero_or_when_the_mv_is_larger(self) -> None:

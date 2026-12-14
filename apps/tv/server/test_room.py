@@ -41,6 +41,103 @@ class RoomTest(unittest.TestCase):
         state = self.room.request({"input": "https://example.com/watch?v=ccccccccccc", "title": "New"})
         self.assertEqual((state["queue"][0]["status"], state["queue"][0]["songId"]), ("queued", None))
 
+    def test_a_pasted_link_shows_its_id_then_its_title(self) -> None:
+        # What the address says, never the site's host or the whole link.
+        for link, shown in [
+            ("https://www.bilibili.com/video/BV1QfsN6eEBW/?trackid=web_peg", "BV1QfsN6eEBW"),
+            ("https://m.bilibili.com/video/av170001", "av170001"),
+            ("https://b23.tv/BV13E4m1d7g2", "BV13E4m1d7g2"),
+            ("https://b23.tv/aBc1234", "b23.tv/aBc1234"),
+            ("https://youtu.be/ccccccccccc?si=x", "YouTube ccccccccccc"),
+            ("https://www.youtube.com/shorts/ccccccccccc", "YouTube ccccccccccc"),
+            ("https://example.com/v/1/", "example.com/v/1"),
+        ]:
+            self.assertEqual(server.link_placeholder(link), shown, link)
+        link = "https://www.bilibili.com/video/BV1QfsN6eEBW/?trackid=web_peg"
+        for title in ["", link, "BV1QfsN6eEBW", "www.bilibili.com"]:
+            self.assertTrue(server.title_is_placeholder(title, link), title)
+        self.assertFalse(server.title_is_placeholder("大同广仲", link))
+        # The request goes on the list under the id; a title given with it is kept.
+        item = self.room.request({"input": link, "requestedBy": "小满"})["queue"][0]
+        self.assertEqual(item["title"], "BV1QfsN6eEBW")
+        given = self.room.request({"input": "https://youtu.be/ccccccccccc", "title": "Some song"})["queue"][1]
+        self.assertEqual(given["title"], "Some song")
+        # The platform's answer replaces the id, also on the person's list.
+        self.room.find_title = lambda asked: "心情不好就听大同广仲" if asked == link else None
+        version = self.room.version
+        self.room.title_from_link(item["id"], link, "小满")
+        self.assertEqual(self.titles(), ["心情不好就听大同广仲", "Some song"])
+        self.assertGreater(self.room.version, version)
+        self.assertEqual(self.room.people.of("小满", {})["songs"][0]["title"], "心情不好就听大同广仲")
+        # Renamed meanwhile, or no answer: left alone.
+        self.room.find_title = lambda asked: "Other"
+        self.room.title_from_link(given["id"], "https://youtu.be/ccccccccccc")
+        self.assertEqual(self.titles()[1], "Some song")
+        self.room.find_title = lambda asked: None
+        self.room.title_from_link("gone", link)
+
+    def test_a_link_title_is_asked_of_the_platform(self) -> None:
+        from unittest import mock
+        asked = []
+
+        class Answer:
+            def __init__(self, body):
+                self.body = body
+
+            def read(self, *_):
+                return self.body.encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        def urlopen(request, timeout=None):
+            asked.append(request.full_url)
+            if "view?bvid=BV13E4m1d7g2" in request.full_url:
+                return Answer('{"code": 0, "data": {"title": " 至少还有你\\n Hi-res "}}')
+            if "view?aid=" in request.full_url:
+                return Answer('{"code": -404, "message": "啥都木有"}')
+            if "oembed" in request.full_url:
+                return Answer('{"title": "Me at the zoo"}')
+            raise OSError("offline")
+
+        class Opener:
+            def open(self, request, timeout=None):
+                asked.append(request.full_url)
+                raise server.urllib.error.HTTPError(request.full_url, 302, "Found",
+                                                    {"Location": "https://www.bilibili.com/video/BV13E4m1d7g2?share=1"}, None)
+
+        with mock.patch.object(server.urllib.request, "urlopen", urlopen), \
+                mock.patch.object(server.urllib.request, "build_opener", lambda *_: Opener()):
+            self.assertEqual(server.link_title("https://www.bilibili.com/video/BV13E4m1d7g2"), "至少还有你 Hi-res")
+            self.assertEqual(server.link_title("https://b23.tv/aBc1234"), "至少还有你 Hi-res")
+            self.assertEqual(asked[1:], ["https://b23.tv/aBc1234",
+                                         "https://api.bilibili.com/x/web-interface/view?bvid=BV13E4m1d7g2"])
+            self.assertIsNone(server.link_title("https://www.bilibili.com/video/av1"))
+            self.assertEqual(server.link_title("https://youtu.be/jNQXAC9IVRw"), "Me at the zoo")
+            self.assertIn("url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DjNQXAC9IVRw", asked[-1])
+            self.assertIsNone(server.link_title("https://example.com/v/1"))
+        with mock.patch.object(server.urllib.request, "urlopen", mock.Mock(side_effect=OSError("offline"))):
+            self.assertIsNone(server.link_title("https://www.bilibili.com/video/BV13E4m1d7g2"))
+
+    def test_kept_requests_from_links_get_their_titles(self) -> None:
+        kept = Path(self.folder.name) / "settings" / "room.json"
+        room = server.Room(self.room.library, 8770, prepare=False, settings=kept)
+        room.request({"input": "https://www.bilibili.com/video/BV1QfsN6eEBW", "title": "www.bilibili.com"})
+        again = server.Room(room.library, 8770, prepare=False, settings=kept)
+        again.find_title = lambda link: "大同广仲"
+        again.retitle_kept()
+        for _ in range(100):
+            if again.queue[0]["title"] != "BV1QfsN6eEBW":
+                break
+            time.sleep(0.02)
+        with again.changed:  # the title is set and written in one hold of the lock
+            self.assertEqual(again.queue[0]["title"], "大同广仲")
+        # And it is written down, so the next run has it.
+        self.assertEqual(server.Room(room.library, 8770, prepare=False, settings=kept).queue[0]["title"], "大同广仲")
+
     def test_a_song_that_waits_is_not_added_twice(self) -> None:
         self.room.request({"songId": "aaaaaaaaaaa"})
         with self.assertRaises(server.RoomError):
@@ -225,7 +322,7 @@ class RoomTest(unittest.TestCase):
         again = server.Room(room.library, 8770, prepare=False, settings=kept)
         self.assertEqual(
             [(item["title"], item["status"], item["requestedBy"]) for item in again.queue],
-            [("Song aaaaaaaaaaa", "complete", "小满"), ("新歌", "queued", ""), ("https://example.com/bad", "failed", "")],
+            [("Song aaaaaaaaaaa", "complete", "小满"), ("新歌", "queued", ""), ("example.com/bad", "failed", "")],
         )
         self.assertNotIn(gone, [item["id"] for item in again.queue])
         self.assertEqual(again.queue[1]["input"], "https://example.com/new")
@@ -245,6 +342,8 @@ class RoomTest(unittest.TestCase):
         self.assertIn("硬盘满了", server.failure_text("disk_full", youtube))
         self.assertNotIn("B 站", server.failure_text("disk_full", youtube))
         self.assertIn("缺东西", server.failure_text("model_missing", bilibili))
+        self.assertIn("登录一次 YouTube", server.failure_text("auth_required", youtube))
+        self.assertNotIn("YouTube", server.failure_text("auth_required", bilibili))
         # An older Studio gives no reason, and some failures have none it can name.
         self.assertIn("YouTube", server.failure_text(None, youtube))
         self.assertIn("YouTube", server.failure_text("unknown", youtube))
@@ -361,6 +460,35 @@ class SearchOrder(unittest.TestCase):
     def test_long_results_are_shown_when_there_is_nothing_else(self):
         rows = [{"url": "a", "title": "演唱会", "durationSec": 5400}]
         self.assertEqual(server.rank_search([rows, []]), rows)
+
+
+class LrcWords(unittest.TestCase):
+    def parse(self, text):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "song [abc12345678].lrc"
+            path.write_text(text, encoding="utf-8")
+            return server.parse_lrc_lyrics(path)
+
+    def test_words_are_read_from_enhanced_lrc(self):
+        found = self.parse("[00:01.00]<00:01.10>泣 <00:01.50><00:02.00>不<00:02.40>让<00:03.00>\n[00:05.00] 下一句\n")
+        self.assertTrue(found["wordTimed"])
+        first, second = found["lines"]
+        self.assertEqual(first["text"], "泣 不让")
+        self.assertEqual(first["words"], [
+            {"start": 1.1, "end": 1.5, "text": "泣"},
+            {"start": 2.0, "end": 2.4, "text": "不"},
+            {"start": 2.4, "end": 3.0, "text": "让"},
+        ])
+        self.assertEqual((second["text"], "words" in second), ("下一句", False))
+
+    def test_a_last_word_without_an_end_ends_with_the_line(self):
+        found = self.parse("[00:01.00]<00:01.10>Merry <00:01.60>Christmas\n[00:04.00]x\n")
+        self.assertEqual(found["lines"][0]["words"][-1], {"start": 1.6, "end": 4.0, "text": "Christmas"})
+
+    def test_plain_lrc_has_no_words(self):
+        found = self.parse("[00:01.00]一句\n[00:03.00]两句\n")
+        self.assertFalse(found["wordTimed"])
+        self.assertEqual([line["text"] for line in found["lines"]], ["一句", "两句"])
 
 
 if __name__ == "__main__":

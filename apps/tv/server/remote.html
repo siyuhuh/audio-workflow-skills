@@ -111,6 +111,9 @@
   #artistSongs { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
   #artistSongs button { min-height: 34px; padding: 0 10px; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   #artistSongs button.on { border-color: var(--sage); color: var(--sage); }
+  #recent { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 12px; }
+  #recent button { min-height: 32px; padding: 0 10px; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+  #mine li .forget { border-color: transparent; color: var(--dim); min-width: 36px; padding: 0 6px; }
   #moreButton { display: block; width: 100%; margin-top: 10px; border-color: transparent; color: var(--sage); }
   [hidden] { display: none !important; }
 </style>
@@ -142,6 +145,7 @@
 <div class="tabs">
   <button id="tabLibrary" class="on">曲库</button>
   <button id="tabFind">找新歌</button>
+  <button id="tabMine">我点过的</button>
 </div>
 
 <section id="library">
@@ -156,6 +160,7 @@
     <input id="query" type="search" placeholder="歌名、歌手" maxlength="80" autocomplete="off" enterkeyhint="search">
     <button class="main" id="searchButton">搜索</button>
   </form>
+  <div id="recent" hidden></div>
   <div id="sources">
     <span class="sub">搜索源</span>
     <button type="button" data-source="bilibili">B 站</button>
@@ -175,6 +180,11 @@
     <button id="linkButton">点歌</button>
   </form>
   <div class="note">新歌要在 Mac 上下载并分离人声，一首大约一两分钟，好了会自动排进来。</div>
+</section>
+
+<section id="mineSection" hidden>
+  <div class="note" id="mineNote"></div>
+  <ul id="mine"></ul>
 </section>
 
 <div id="shade" hidden></div>
@@ -496,6 +506,7 @@
   const ARTIST_SHOWN = 18;
 
   function drawMore() {
+    drawRecent();
     const more = $("moreButton");
     more.hidden = !results.length;
     more.disabled = noMore;
@@ -608,12 +619,88 @@
     };
   }
 
+  // ---- what this phone searched, and what this name asked for
+
+  // The last searches are this phone's own; they never leave it.
+  const RECENT_KEY = "vf-recent-searches", RECENT_KEPT = 8;
+  function recentSearches() {
+    try { return JSON.parse(localStorage.getItem(RECENT_KEY) || "[]").filter((text) => typeof text === "string"); } catch (error) { return []; }
+  }
+  function keepSearch(query) {
+    const kept = [query, ...recentSearches().filter((text) => text !== query)].slice(0, RECENT_KEPT);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(kept)); } catch (error) { /* private mode */ }
+  }
+  function drawRecent() {
+    const kept = recentSearches();
+    // Shown while no search is on the screen; a search's results take the place.
+    $("recent").hidden = !kept.length || results.length > 0 || !!lastQuery;
+    const keys = kept.map((text) => {
+      const key = el("button", "", text);
+      key.onclick = () => { $("query").value = text; keepSearch(text); runSearch(text, false); };
+      return key;
+    });
+    const clear = el("button", "quiet", "清空");
+    clear.onclick = () => { try { localStorage.removeItem(RECENT_KEY); } catch (error) { /* private mode */ } drawRecent(); };
+    $("recent").replaceChildren(el("span", "sub", "最近搜过"), ...keys, clear);
+  }
+
+  // The songs asked for under the name at the top, kept by the Mac for every phone that uses the name.
+  let mine = null;
+  const ago = (seconds) => {
+    const passed = Date.now() / 1000 - seconds;
+    if (passed < 3600) return "刚才";
+    if (passed < 86400) return Math.floor(passed / 3600) + " 小时前";
+    if (passed < 86400 * 30) return Math.floor(passed / 86400) + " 天前";
+    return new Date(seconds * 1000).toLocaleDateString("zh-CN");
+  };
+  async function loadMine() {
+    const name = who();
+    if (!name) { mine = null; drawMine(); return; }
+    try { mine = await call("/api/people?name=" + encodeURIComponent(name)); } catch (error) { mine = null; }
+    drawMine();
+  }
+  function drawMine() {
+    const name = who();
+    const rows = mine && mine.songs ? mine.songs : [];
+    $("mineNote").hidden = name && rows.length > 0;
+    $("mineNote").textContent = !name
+      ? "先在最上面写你的名字。点过的歌会记在这个名字下面，换个手机写同一个名字也能看到。"
+      : "「" + name + "」还没点过歌。";
+    $("mine").replaceChildren(...rows.map((song) => {
+      const row = el("li");
+      const body = el("div");
+      const state = song.songId ? "" : "还没做好，再点会让 Mac 重新做";
+      body.append(el("div", "title", song.title),
+        el("div", "sub", [song.count > 1 ? "点过 " + song.count + " 次" : "", ago(song.last), state].filter(Boolean).join("　·　")));
+      const again = el("button", "main", "再点");
+      again.onclick = () => request(again, song.songId ? { songId: song.songId } : { input: song.input, title: song.title }, song.title)
+        .then((taken) => { if (taken) loadMine(); });
+      const forget = el("button", "forget", "×");
+      forget.setAttribute("aria-label", "从我点过的里去掉");
+      forget.onclick = () => press(forget, async () => {
+        mine = await call("/api/people/forget", { name, key: song.key });
+        drawMine();
+      });
+      row.append(body, again, forget);
+      return row;
+    }));
+  }
+
   $("searchForm").onsubmit = (event) => {
     event.preventDefault();
     const query = $("query").value.trim();
     if (!query) return;
     $("query").blur();
+    keepSearch(query);
     runSearch(query, false);
+  };
+  // Emptying the box brings the last searches back.
+  $("query").oninput = () => {
+    if ($("query").value.trim()) return;
+    searchSeq += 1;
+    results = []; lastQuery = ""; artist = null;
+    $("searchNote").hidden = true;
+    drawResults(); drawArtist();
   };
 
   $("moreButton").onclick = () => {
@@ -641,16 +728,24 @@
   function tab(name) {
     $("library").hidden = name !== "library";
     $("find").hidden = name !== "find";
+    $("mineSection").hidden = name !== "mine";
     $("tabLibrary").classList.toggle("on", name === "library");
     $("tabFind").classList.toggle("on", name === "find");
+    $("tabMine").classList.toggle("on", name === "mine");
+    if (name === "mine") loadMine();
   }
   $("tabLibrary").onclick = () => tab("library");
   $("tabFind").onclick = () => tab("find");
+  $("tabMine").onclick = () => tab("mine");
 
   try { $("name").value = localStorage.getItem("vocalflow-tv-name") || ""; } catch (error) { /* private mode */ }
-  $("name").onchange = () => { try { localStorage.setItem("vocalflow-tv-name", who()); } catch (error) { /* private mode */ } };
+  $("name").onchange = () => {
+    try { localStorage.setItem("vocalflow-tv-name", who()); } catch (error) { /* private mode */ }
+    if (!$("mineSection").hidden) loadMine();
+  };
 
   show(room);
+  drawRecent();
   loadSongs();
   watch();
 })();

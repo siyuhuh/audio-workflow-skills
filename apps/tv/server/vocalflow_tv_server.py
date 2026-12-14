@@ -18,10 +18,12 @@ play the MV of a song whose package has no video (see OnlineVideos).
 from __future__ import annotations
 
 import argparse
+import array
 import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import random
@@ -34,6 +36,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from difflib import SequenceMatcher
@@ -68,6 +71,9 @@ QUEUE_KEPT = ("id", "title", "requestedBy", "status", "songId", "error", "input"
 def failure_text(reason: str | None, link: str) -> str:
     """What the phones say about a song Studio could not make. `reason` is None from a Studio that gives none."""
     youtube = bool(re.search(r"youtube\.com|youtu\.be", link, re.I))
+    if reason == "auth_required" and youtube:
+        # Studio signs in to YouTube in a window of its own (Settings → YouTube 账号).
+        return "没处理成功：YouTube 要先登录才给这个视频。在 Mac 上的 VocalFlow Studio 里登录一次 YouTube（设置 → YouTube 账号），再重试；或者换一个 B 站的版本"
     if reason in FAILURES:
         text = "没处理成功：" + FAILURES[reason]
         # A B 站 copy of the same song is the way round whatever YouTube refuses.
@@ -84,7 +90,8 @@ REMOTE_PAGE = Path(__file__).with_name("remote.html")
 JOB_DEFAULTS = {
     "workflowMode": "karaoke", "outputDir": "", "subtitleSource": "auto", "localFallback": True,
     "separate": True, "saveAudio": False, "keepPlatformSubs": False, "simplifiedChinese": True,
-    "model": "small", "language": "", "subLangs": "", "browser": "", "cookies": "", "formats": ["lrc"],
+    # No model: Studio recognises with the one chosen in its Settings (an older Studio takes "small").
+    "model": "", "language": "", "subLangs": "", "browser": "", "cookies": "", "formats": ["lrc"],
 }
 # The video sites a search may ask. The room starts with Bilibili alone: from many home networks
 # YouTube turns downloads away ("Sign in to confirm you're not a bot"), and a request for one of
@@ -224,9 +231,145 @@ def parse_ass_lyrics(path: Path) -> dict | None:
 
 
 LRC_LINE = re.compile(r"\[(\d+):(\d+(?:[.:]\d+)?)\]")
+# The time a word begins inside a line, in the enhanced LRC the pipeline writes since 2026-12-11:
+# [00:33.07]<00:33.10>你<00:33.61>是…<00:40.00> (a tag with nothing after it ends the word before).
+LRC_WORD = re.compile(r"<(\d+):(\d+(?:[.:]\d+)?)>")
 
 
-def parse_lrc_lyrics(path: Path) -> dict | None:
+def lrc_words(body: str) -> tuple[str, list[dict]]:
+    """The text of an LRC line and its words with their times; no words when it has no word tags.
+    The last word without a tag after it ends with the line."""
+    parts = LRC_WORD.split(body)
+    text = "".join(parts[0::3]).strip()
+    words = []
+    for index in range(1, len(parts) - 2, 3):
+        piece = parts[index + 2]
+        if not piece.strip():
+            continue
+        start = int(parts[index]) * 60 + float(parts[index + 1].replace(":", "."))
+        end = (int(parts[index + 3]) * 60 + float(parts[index + 4].replace(":", "."))) if index + 4 < len(parts) else None
+        words.append({"start": round(start, 3), "end": None if end is None else round(end, 3), "text": piece.strip()})
+    return text, words
+
+
+# Where a song has no singing, and where each lyric line ends. An LRC file gives only when each line
+# begins, so a line used to last until the next one (at most 12 s): the line before an interlude
+# swept on into it, and the TV's interlude skip and count-in did not see the gap. The voice is the
+# original less the backing track; measured against the backing it sits at a steady floor wherever
+# nobody sings. One rule in two places: here and apps/desktop/src/shared/voicePauses.ts (Studio's
+# Room). Change both together; test_voice.py and scripts/test-voice-pauses.mjs hold the same cases.
+VOICE_RATE = 8000
+VOICE_FRAME = 0.05
+VOICE_SMOOTH_FRAMES = 5
+VOICE_BLIP_MAX = 0.3
+VOICE_FLOOR_SHARE = 0.1
+PAUSE_ABOVE_FLOOR_DB = 5.0
+SILENT_BELOW_PEAK_DB = 50.0
+PAUSE_MIN = 2.5
+LINE_LEFT_MIN = 4.0
+LINE_TAIL = 0.3
+LINE_MAX = 12.0
+LAST_LINE = 6.0
+
+
+def _decibels(power: float) -> float:
+    return 10 * math.log10(power + 1e-9)
+
+
+def find_voice_pauses(original, backing, rate: int = VOICE_RATE) -> dict:
+    """The pauses of a song from its original and backing track as mono 16-bit samples (sequences of
+    ints) at the same rate: {"duration": seconds, "pauses": [[from, to], ...]}."""
+    step = max(1, round(rate * VOICE_FRAME))
+    count = min(len(original), len(backing)) // step
+    voice, level = [], []
+    for frame in range(count):
+        a = original[frame * step:(frame + 1) * step]
+        b = backing[frame * step:(frame + 1) * step]
+        difference = sum((x - y) * (x - y) for x, y in zip(a, b))
+        mix = sum(x * x for x in a)
+        music = sum(y * y for y in b)
+        voice.append(_decibels(difference / step) - _decibels(music / step))
+        level.append(_decibels(mix / step))
+    duration = len(original) / rate
+    if count == 0:
+        return {"duration": round(duration, 2), "pauses": []}
+    sums = [0.0]
+    for value in voice:
+        sums.append(sums[-1] + value)
+    smoothed = []
+    for i in range(count):
+        lo, hi = max(0, i - VOICE_SMOOTH_FRAMES), min(count, i + VOICE_SMOOTH_FRAMES + 1)
+        smoothed.append((sums[hi] - sums[lo]) / (hi - lo))
+    peak = max(level)
+    silent = [value < peak - SILENT_BELOW_PEAK_DB for value in level]
+    heard = sorted(value for value, quiet in zip(smoothed, silent) if not quiet)
+    floor = heard[int(len(heard) * VOICE_FLOOR_SHARE)] if heard else 0.0
+    quiet = [silent[i] or smoothed[i] < floor + PAUSE_ABOVE_FLOOR_DB for i in range(count)]
+    # Voice shorter than VOICE_BLIP_MAX between two quiet stretches is a blip of the backing, not singing.
+    blip = math.ceil(VOICE_BLIP_MAX / VOICE_FRAME)
+    i = 0
+    while i < count:
+        if quiet[i]:
+            i += 1
+            continue
+        after = i
+        while after < count and not quiet[after]:
+            after += 1
+        if i > 0 and after < count and after - i < blip:
+            quiet[i:after] = [True] * (after - i)
+        i = after
+    pauses = []
+    min_frames = math.ceil(PAUSE_MIN / VOICE_FRAME)
+    start = -1
+    for i in range(count + 1):
+        if i < count and quiet[i]:
+            if start < 0:
+                start = i
+            continue
+        if start >= 0 and i - start >= min_frames:
+            pauses.append([round(start * VOICE_FRAME, 2), round(i * VOICE_FRAME, 2)])
+        start = -1
+    return {"duration": round(duration, 2), "pauses": pauses}
+
+
+def line_ends(starts: list[float], voice: dict | None) -> list[float]:
+    """When each line ends: at the first pause after its singing has begun, when enough of its time is
+    left after that pause; otherwise where the next line begins. A line whose time holds no singing
+    is left to the next line. No line lasts longer than LINE_MAX (a lead instrument in an interlude
+    can hide the pause)."""
+    ends = []
+    for index, start in enumerate(starts):
+        following = starts[index + 1] if index + 1 < len(starts) else None
+        if not voice:
+            ends.append(start + LAST_LINE if following is None else min(following, start + LINE_MAX))
+            continue
+        nxt = following if following is not None else max(voice["duration"], start + LAST_LINE)
+        inside = next((p for p in voice["pauses"] if p[0] <= start < p[1]), None)
+        sung_from = inside[1] if inside else start
+        if sung_from >= nxt - 1:
+            ends.append(min(nxt, start + LINE_MAX))
+            continue
+        pause = next((p for p in voice["pauses"] if sung_from + 0.5 <= p[0] <= nxt - LINE_LEFT_MIN), None)
+        ends.append(min(max(start + 0.5, pause[0] + LINE_TAIL) if pause else nxt, start + LINE_MAX))
+    return ends
+
+
+def decoded_samples(path: Path):
+    """A track as mono 16-bit samples at VOICE_RATE, through ffmpeg."""
+    result = subprocess.run(
+        [FFMPEG, "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(VOICE_RATE), "-f", "s16le", "-"],
+        capture_output=True,
+        timeout=180,
+        check=True,
+    )
+    samples = array.array("h")
+    samples.frombytes(result.stdout[: len(result.stdout) // 2 * 2])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples
+
+
+def parse_lrc_lyrics(path: Path, voice: dict | None = None) -> dict | None:
     try:
         text = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
@@ -234,17 +377,23 @@ def parse_lrc_lyrics(path: Path) -> dict | None:
     entries = []
     for raw in text.splitlines():
         stamps = LRC_LINE.findall(raw)
-        body = LRC_LINE.sub("", raw).strip()
+        body, words = lrc_words(LRC_LINE.sub("", raw))
         if not stamps or not body:
             continue
         for minutes, seconds in stamps:
-            entries.append((int(minutes) * 60 + float(seconds.replace(":", ".")), body))
-    entries.sort()
+            entries.append((int(minutes) * 60 + float(seconds.replace(":", ".")), body, words))
+    entries.sort(key=lambda entry: entry[0])
+    ends = line_ends([entry[0] for entry in entries], voice)
     lines = []
-    for i, (start, body) in enumerate(entries):
-        following = entries[i + 1][0] if i + 1 < len(entries) else start + 6
-        lines.append({"start": start, "end": min(following, start + 12), "text": body})
-    return {"lines": lines, "wordTimed": False} if lines else None
+    for (start, body, words), end in zip(entries, ends):
+        line = {"start": start, "end": round(end, 3), "text": body}
+        if words:
+            line["words"] = [
+                dict(word, end=max(word["start"] + 0.01, min(word["end"] if word["end"] is not None else end, max(end, word["start"] + 0.01))))
+                for word in words
+            ]
+        lines.append(line)
+    return {"lines": lines, "wordTimed": any("words" in line for line in lines)} if lines else None
 
 
 LYRIC_PARSERS = {".json": parse_json_lyrics, ".ass": parse_ass_lyrics, ".lrc": parse_lrc_lyrics}
@@ -265,6 +414,7 @@ class Library:
             self.probe_cache = {}
         self.lock = threading.Lock()
         self.transcode_locks: dict[str, threading.Lock] = {}
+        self.voice_locks: dict[str, threading.Lock] = {}
         self.warming = False
         self.songs: dict[str, dict] = {}
         self.scanned_at = 0.0
@@ -371,12 +521,64 @@ class Library:
                 "videoCodec": video_info.get("videoCodec"),
                 "videoHeight": video_info.get("height"),
                 "lyrics": lyrics,
+                "lyricsPath": lyrics_path,
                 "modified": newest,
             }
         self.save_probe_cache()
         with self.lock:
             self.songs = songs
             self.scanned_at = time.time()
+
+    def voice(self, song: dict) -> dict | None:
+        """The song's pauses (find_voice_pauses), measured once (1-2 s) and kept in the cache folder
+        until the original or the backing track changes. None without both tracks or ffmpeg."""
+        original, backing = song.get("original"), song.get("backing")
+        if not (FFMPEG and original and backing):
+            return None
+        try:
+            key = "v1|" + "|".join(str(part) for p in (original, backing) for part in (p.name, p.stat().st_size, p.stat().st_mtime))
+        except OSError:
+            return None
+        kept_path = self.cache_dir / "voice" / f"{song['id']}.json"
+
+        def kept() -> dict | None:
+            try:
+                saved = json.loads(kept_path.read_text())
+                return saved["voice"] if saved.get("key") == key else None
+            except (OSError, ValueError, KeyError, TypeError):
+                return None
+
+        found = kept()
+        if found is not None:
+            return found
+        with self.lock:
+            lock = self.voice_locks.setdefault(song["id"], threading.Lock())
+        with lock:
+            found = kept()
+            if found is not None:
+                return found
+            try:
+                samples = [decoded_samples(original), decoded_samples(backing)]
+            except (OSError, subprocess.SubprocessError) as error:
+                log(f"voice: {song['id']} not measured: {error}")
+                return None
+            voice = find_voice_pauses(*samples)
+            try:
+                kept_path.parent.mkdir(parents=True, exist_ok=True)
+                kept_path.write_text(json.dumps({"key": key, "voice": voice}))
+            except OSError:
+                pass
+            log(f"voice: {song['id']} has {len(voice['pauses'])} pauses")
+            return voice
+
+    def lyrics(self, song: dict) -> dict:
+        """The song's lyrics for the TV; lines from an LRC file end where the singing stops."""
+        path = song.get("lyricsPath")
+        if path is not None and path.suffix.lower() == ".lrc":
+            parsed = parse_lrc_lyrics(path, self.voice(song))
+            if parsed:
+                return parsed
+        return song["lyrics"] or {"lines": [], "wordTimed": False}
 
     def current(self) -> dict[str, dict]:
         if time.time() - self.scanned_at > RESCAN_AFTER:
@@ -1046,6 +1248,115 @@ def tv_controls(rows) -> list[dict]:
 PUBLIC_ITEM = ("id", "title", "requestedBy", "status", "songId", "error")
 
 
+PEOPLE_SONGS = 80  # songs kept for each name, the most recent first
+PEOPLE_NAMES = 60  # names kept, the most recently heard first
+
+
+def person_key(name: str) -> str:
+    """One person however the name was typed: "Xiaoman", " xiaoman " and "XIAOMAN" are the same."""
+    return re.sub(r"\s+", "", name).casefold()
+
+
+class People:
+    """
+    What each person in the room has asked for, by the name typed on the request page, so a phone
+    can show "我点过的" and ask for one of them again. Kept beside the queue (people.json) and
+    shared by every phone on the Wi-Fi: a name is not an account. A request without a name is not
+    kept. A song is known by its library id, or by the video id in its link until it is made.
+    """
+
+    def __init__(self, path: Path | None) -> None:
+        self.path = path
+        self.lock = threading.Lock()
+        self.people: dict[str, dict] = {}
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8")) if path else {}
+        except (OSError, ValueError):
+            rows = {}
+        for key, person in (rows.items() if isinstance(rows, dict) else []):
+            if isinstance(person, dict) and isinstance(person.get("songs"), list):
+                songs = [song for song in person["songs"] if isinstance(song, dict) and song.get("key")]
+                self.people[key] = {"name": str(person.get("name") or key)[:24], "last": float(person.get("last") or 0),
+                                    "songs": songs[:PEOPLE_SONGS]}
+
+    @staticmethod
+    def song_key(song_id: str, link: str) -> str:
+        return song_id or next(iter(media_ids([link])), "") or link
+
+    def add(self, name: str, title: str, song_id: str, link: str) -> None:
+        key = person_key(name)
+        if not key:
+            return
+        now = time.time()
+        song_key = self.song_key(song_id, link)
+        with self.lock:
+            person = self.people.setdefault(key, {"name": name, "last": now, "songs": []})
+            person.update(name=name, last=now)
+            old = next((song for song in person["songs"] if song["key"] == song_key), None)
+            if old:
+                person["songs"].remove(old)
+            person["songs"].insert(0, {"key": song_key, "title": title[:200], "songId": song_id or None, "input": link or None,
+                                       "count": (old["count"] if old else 0) + 1, "last": now})
+            del person["songs"][PEOPLE_SONGS:]
+            for gone in sorted(self.people, key=lambda other: self.people[other]["last"], reverse=True)[PEOPLE_NAMES:]:
+                del self.people[gone]
+            self.save()
+
+    def retitle(self, name: str, song_key: str, title: str) -> None:
+        """The video's own title for a song a person asked for by its link, once it is known."""
+        with self.lock:
+            person = self.people.get(person_key(name))
+            song = next((song for song in person["songs"] if song["key"] == song_key), None) if person else None
+            if song is None or song.get("title") == title[:200]:
+                return
+            song["title"] = title[:200]
+            self.save()
+
+    def forget(self, name: str, song_key: str) -> None:
+        """Takes one song off a person's list, or the whole list when no song is named."""
+        key = person_key(name)
+        with self.lock:
+            person = self.people.get(key)
+            if person is None:
+                return
+            if song_key:
+                person["songs"] = [song for song in person["songs"] if song["key"] != song_key]
+            if not song_key or not person["songs"]:
+                del self.people[key]
+            self.save()
+
+    def of(self, name: str, library: dict) -> dict:
+        """A person's songs, the most recent first, each with the library id it can be asked for by now."""
+        with self.lock:
+            person = self.people.get(person_key(name))
+            songs = [dict(song) for song in (person["songs"] if person else [])]
+        for song in songs:
+            if song["songId"] not in library:
+                # A link asked for before it was made: the library may hold it by now.
+                song["songId"] = next((found for found in media_ids([song["input"] or ""]) if found in library), None)
+                if song["songId"]:
+                    song["title"] = library[song["songId"]]["title"]
+        return {"name": person["name"] if person else name, "songs": songs}
+
+    def names(self) -> list[dict]:
+        with self.lock:
+            people = sorted(self.people.values(), key=lambda person: person["last"], reverse=True)
+            return [{"name": person["name"], "songs": len(person["songs"]),
+                     "asked": sum(song["count"] for song in person["songs"]), "last": person["last"]} for person in people]
+
+    def save(self) -> None:
+        """Call with `lock` held."""
+        if not self.path:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            scratch = self.path.with_name(self.path.name + ".tmp")
+            scratch.write_text(json.dumps(self.people, ensure_ascii=False), encoding="utf-8")
+            os.replace(scratch, self.path)
+        except OSError as error:
+            log(f"people: could not save: {error}")
+
+
 class RoomError(Exception):
     """A request the room cannot take. The message is shown on the phone."""
 
@@ -1078,6 +1389,126 @@ def media_ids(texts: list[str]) -> list[str]:
         found += re.findall(r"(?:[?&]v=|youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})", text)
         found += re.findall(r"(BV[0-9A-Za-z]{10})", text)
     return found
+
+
+LINK_TITLE_TIMEOUT = 6.0  # seconds for each request that asks a platform for a link's title
+LINK_HEADERS = {
+    "Accept": "application/json, text/plain, */*",
+    "Referer": "https://www.bilibili.com/",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/124.0.0.0 Safari/537.36",
+}
+
+
+def link_video(link: str) -> tuple[str, str] | None:
+    """The video a link names, from the address alone: ("bvid" | "aid" | "youtube" | "b23", id)."""
+    try:
+        parsed = urlparse(link.strip())
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    host = re.sub(r"^(www|m)\.", "", (parsed.hostname or "").lower())
+    parts = [part for part in parsed.path.split("/") if part]
+    query = parse_qs(parsed.query)
+    if host == "youtu.be":
+        found = parts[0] if parts else ""
+        return ("youtube", found) if re.fullmatch(r"[A-Za-z0-9_-]{11}", found) else None
+    if host == "youtube.com" or host.endswith(".youtube.com"):
+        found = (query.get("v") or [""])[0]
+        if not found:
+            shaped = re.match(r"^/(?:shorts|embed|live|v)/([^/?#]+)", parsed.path)
+            found = shaped.group(1) if shaped else ""
+        return ("youtube", found) if re.fullmatch(r"[A-Za-z0-9_-]{11}", found) else None
+    if host in ("b23.tv", "bili2233.cn"):
+        code = parts[0] if parts else ""
+        if re.fullmatch(r"BV[0-9A-Za-z]{10}", code):
+            return ("bvid", code)
+        return ("b23", code) if re.fullmatch(r"[0-9A-Za-z]{4,16}", code) else None
+    if host == "bilibili.com" or host.endswith(".bilibili.com"):
+        bvid = re.search(r"BV[0-9A-Za-z]{10}", parsed.path)
+        if bvid:
+            return ("bvid", bvid.group(0))
+        aid = re.search(r"/video/av(\d+)", parsed.path, re.IGNORECASE)
+        return ("aid", aid.group(1)) if aid else None
+    return None
+
+
+def link_placeholder(link: str) -> str:
+    """
+    What the request list shows for a link before its video's title is known: the BV id,
+    "YouTube <id>", "b23.tv/<code>", or another site's host and path. Never the host alone.
+    Studio's main/lib/linkTitle.ts says the same.
+    """
+    video = link_video(link)
+    if video:
+        kind, found = video
+        return {"bvid": found, "aid": f"av{found}", "youtube": f"YouTube {found}", "b23": f"b23.tv/{found}"}[kind]
+    try:
+        parsed = urlparse(link.strip())
+    except ValueError:
+        return link.strip()
+    where = re.sub(r"^www\.", "", parsed.hostname or "") + parsed.path.rstrip("/")
+    return (where[:59] + "…" if len(where) > 60 else where) or link.strip()
+
+
+def title_is_placeholder(title: str, link: str) -> bool:
+    """A title that says no more than the link: empty, the link itself, its placeholder, or the bare host."""
+    shown = (title or "").strip()
+    if not shown or shown == link.strip() or shown == link_placeholder(link):
+        return True
+    try:
+        host = urlparse(link.strip()).hostname or ""
+    except ValueError:
+        host = ""
+    return bool(host) and shown in (host, re.sub(r"^www\.", "", host))
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # noqa: ANN002, ANN003 - urllib's signature
+        return None
+
+
+def _json_from(url: str) -> dict | None:
+    with urllib.request.urlopen(urllib.request.Request(url, headers=LINK_HEADERS), timeout=LINK_TITLE_TIMEOUT) as response:
+        body = json.loads(response.read(1_000_000).decode("utf-8"))
+    return body if isinstance(body, dict) else None
+
+
+def _tidy_title(title: object) -> str | None:
+    if not isinstance(title, str):
+        return None
+    one = " ".join(title.split())
+    return one[:200] or None
+
+
+def link_title(link: str) -> str | None:
+    """
+    The video's own title, asked of the platform: Bilibili's view API, YouTube's oEmbed, a b23.tv
+    short link's redirect first (without loading the page it leads to). None when nobody says.
+    """
+    video = link_video(link)
+    try:
+        if video and video[0] == "b23":
+            opener = urllib.request.build_opener(_NoRedirect)
+            try:
+                opener.open(urllib.request.Request(f"https://b23.tv/{video[1]}", headers=LINK_HEADERS),
+                            timeout=LINK_TITLE_TIMEOUT).close()
+                return None
+            except urllib.error.HTTPError as answer:
+                target = answer.headers.get("Location") if 300 <= answer.code < 400 else None
+            video = link_video(urllib.parse.urljoin("https://b23.tv/", target)) if target else None
+        if video and video[0] in ("bvid", "aid"):
+            body = _json_from(f"https://api.bilibili.com/x/web-interface/view?{video[0]}={video[1]}")
+            data = body.get("data") if body and body.get("code") == 0 else None
+            return _tidy_title(data.get("title")) if isinstance(data, dict) else None
+        if video and video[0] == "youtube":
+            page = quote(f"https://www.youtube.com/watch?v={video[1]}", safe="")
+            body = _json_from(f"https://www.youtube.com/oembed?format=json&url={page}")
+            return _tidy_title(body.get("title")) if body else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    return None
 
 
 def search_seconds(row: dict) -> int | None:
@@ -1179,6 +1610,8 @@ class Room:
         # does not empty the list.
         self.queue_file = settings.with_name("queue.json") if settings else None
         self.queue_saved = ""
+        # What each name on the request page has asked for.
+        self.people = People(settings.with_name("people.json") if settings else None)
         # Whether to open VocalFlow Studio when a new song waits and Studio is not running.
         self.open_studio = open_studio
         self.studio_opened_at = 0.0
@@ -1203,8 +1636,26 @@ class Room:
         self.studio_ok = False
         self.last_started: dict | None = None
         self.no_cover: dict[str, float] = {}  # ids Studio had no picture for, and when it said so
+        # Asks a platform for a pasted link's title; None in tests, which set their own.
+        self.find_title = link_title if prepare else None
         if prepare:
             threading.Thread(target=self.work, daemon=True).start()
+            self.retitle_kept()
+
+    def retitle_kept(self) -> None:
+        """Requests for links kept from an earlier run under the link itself get their video's title."""
+        with self.changed:
+            waiting = []
+            for item in self.queue:
+                link = item.get("input") or ""
+                if link and not item.get("songId") and title_is_placeholder(item.get("title") or "", link):
+                    item["title"] = link_placeholder(link)
+                    waiting.append((item["id"], link, item.get("requestedBy") or ""))
+            if waiting:
+                self.bump()
+        for args in waiting:
+            if self.find_title:
+                threading.Thread(target=self.title_from_link, args=args, daemon=True).start()
 
     def cover(self, media_id: str) -> bytes | None:
         """
@@ -1416,7 +1867,10 @@ class Room:
             # Only links: a phone on the Wi-Fi must not be able to name a file on this machine.
             if len(link) > 500 or not re.match(r"https?://\S+$", link):
                 raise RoomError("请贴一个完整的视频链接")
-            item.update(title=str(body.get("title") or "").strip()[:200] or link, status="queued", songId=None, input=link)
+            given = str(body.get("title") or "").strip()[:200]
+            # A pasted link shows its id until the video's own title comes (title_from_link).
+            item.update(title=link_placeholder(link) if title_is_placeholder(given, link) else given,
+                        status="queued", songId=None, input=link)
         else:
             raise RoomError("没有选歌")
         with self.changed:
@@ -1433,7 +1887,24 @@ class Room:
                 raise RoomError("已点的歌太多了，先唱掉几首")
             self.queue.append(item)
             self.bump()
-            return self.snapshot()
+            snapshot = self.snapshot()
+        self.people.add(who, item["title"], song_id, link if not song_id else "")
+        if not song_id and self.find_title and item["title"] == link_placeholder(link):
+            threading.Thread(target=self.title_from_link, args=(item["id"], link, who), daemon=True).start()
+        return snapshot
+
+    def title_from_link(self, item_id: str, link: str, who: str = "") -> None:
+        """Puts the video's own title on a request for a link, unless it was renamed or has gone."""
+        title = self.find_title(link) if self.find_title else None
+        if not title:
+            return
+        with self.changed:
+            item = self.find(item_id)
+            if item is None or not title_is_placeholder(item.get("title") or "", link):
+                return
+            item["title"] = title
+            self.bump()
+        self.people.retitle(who, People.song_key("", link), title)
 
     def find_video(self, song: dict | None) -> None:
         """Looks the MV up while the request waits its turn, so the picture is there when it starts."""
@@ -1757,6 +2228,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(Handler.tv_diag)
             elif parts == ["api", "cache"]:
                 self.send_json(self.cache_use())
+            elif parts == ["api", "people"]:
+                # One name's songs with ?name=, else every name the room knows.
+                name = (query.get("name") or [""])[0].strip()[:24]
+                if name:
+                    self.send_json(self.room.people.of(name, self.library.current()))
+                else:
+                    self.send_json({"people": self.room.people.names()})
             elif parts == ["api", "songs"]:
                 songs = self.library.public_list()
                 for song in songs:
@@ -1783,7 +2261,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not song:
                     self.send_error_json(404, "unknown song")
                 else:
-                    self.send_json(song["lyrics"] or {"lines": [], "wordTimed": False})
+                    self.send_json(self.library.lyrics(song))
             elif parts in ([], ["remote"]):
                 self.send_page()
             elif parts == ["api", "room"]:
@@ -1873,6 +2351,10 @@ class Handler(BaseHTTPRequestHandler):
             item_id = str(body.get("itemId") or "")
             if route == "api/room/request":
                 self.send_json(self.room.request(body))
+            elif route == "api/people/forget":
+                name = str(body.get("name") or "").strip()[:24]
+                self.room.people.forget(name, str(body.get("key") or ""))
+                self.send_json(self.room.people.of(name, self.library.current()))
             elif route == "api/room/remove":
                 self.send_json(self.room.remove(item_id))
             elif route == "api/room/played":
@@ -2002,6 +2484,12 @@ class Handler(BaseHTTPRequestHandler):
     def pass_on(self, media_id: str) -> None:
         """Sends the bytes of a song's online MV, fetched from the platform a short range at a time."""
         entry = self.videos.ready(media_id)
+        if entry is None:
+            # A player that was already playing the MV only asks for more bytes, never for the MV again;
+            # after a restart of this server it would get nothing for good. So a saved MV is played from
+            # its file at once, and any other is looked up again for the player's next ask.
+            wanted = self.videos.want(media_id)
+            entry = wanted if wanted is not None and wanted["state"] == "ready" else None
         if entry is None:
             self.send_error_json(404, "no MV is ready for this song")
             return
